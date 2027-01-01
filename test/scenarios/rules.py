@@ -177,6 +177,13 @@ def not_inside_git():
     code, out = sh(A, "cd ~/src/proj1 && srcsync why .git/refs/heads/target .git/refs/heads/feature/go target")
     check("why says so", out.count("synced   proj1/.git/refs") == 2 and "ignored  proj1/target" in out, out)
 
+    # Names that nobody gives a branch, and branches that merely end like one.
+    must(A, "cd ~/src/proj1 && touch .git/.DS_Store .git/refs/heads/.DS_Store && git branch restore && git branch AppStore && git branch COMMIT_MSG && srcsync")
+    code, out = sync(B)
+    check("a .DS_Store that Finder leaves in .git stays, branches that end like it arrive", code == 0 and sh(HUB, "find /src -name .DS_Store | grep .")[0] != 0
+          and {"restore", "AppStore", "COMMIT_MSG"} <= set(must(B, "cd ~/src/proj1 && git branch --format='%(refname:short)'").split()), out)
+    check("why says so", "ignored  proj1/.git/.DS_Store  (.DS_Store is never synced)" in must(A, "srcsync why ~/src/proj1/.git/.DS_Store"))
+
 
 @scenario
 def nested_pick():

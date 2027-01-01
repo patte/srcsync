@@ -618,8 +618,9 @@ def write_profile(config, remote, picked, mine_wins):
         "diff = diff -u -L remote -L mine CURRENT2 CURRENT1",
         # git rewrites these in place, often at the same size within a second: Unison's fast check misses that.
         "ignore = Name *_EDITMSG",
-        # No other rule is meant for what is inside .git: a branch may be called target. (The end: all but *MSG.)
-        r"ignorenot = Regex (.*/)?\.git/.*([^G]|[^S]G|[^M]SG)",
+        # Of the other rules only the one for .DS_Store is meant for what is inside .git: a branch may be called target.
+        # (The end: all but *MSG and *Store.)
+        r"ignorenot = Regex (.*/)?\.git/.*([^Ge]|[^S]G|[^M]SG|[^r]e|[^o]re|[^t]ore|[^S]tore)",
     ]
     lines += ["ignore = Regex (.*/)?" + name_regex(n) for n in config.never_names]
     lines += ["ignore = Path " + unison_path(p) for p in sorted(picked.found.ignored)]
@@ -1168,7 +1169,8 @@ def why(names):
             continue
         parts = rel.split("/")
         project = projects.covering(rel)
-        name = next((n for n in parts[:parts.index(".git") if ".git" in parts else None] if config.never(n)), None)
+        inside = parts.index(".git") if ".git" in parts else len(parts)
+        name = next((n for i, n in enumerate(parts) if config.never(n) and (i < inside or n == ".DS_Store")), None)
         if name:
             say(f"ignored  {rel}  ({name} is never synced)")
         elif not os.path.lexists(full):
