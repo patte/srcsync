@@ -305,6 +305,7 @@ deleted here, still on the remote
     srcsync track NAME      copied back      stays
     srcsync untrack NAME    stays deleted    stays, not shown again
     srcsync delete NAME     stays deleted    deleted for good
+    srcsync delete          stay deleted     all of these deleted for good
 
 deleted on the remote, still here
   photos

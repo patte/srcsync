@@ -87,6 +87,7 @@ but that one.
 | `srcsync track PROJECT` | Sync a project here. Where it is missing, the next run copies it. |
 | `srcsync untrack PROJECT` | Stop syncing a project here. Deletes nothing. |
 | `srcsync delete PROJECT` | Delete the remote's copy of a project that isn't here (any more). Asks first. |
+| `srcsync delete` | The same for all projects that were deleted here: lists them and asks once. |
 | `srcsync keep PROJECT mine\|theirs` | After a conflict: one side wins for what both changed. |
 | `srcsync why PATH` | Is this path synced or ignored, and which rule says so. |
 | `srcsync ignores` | Everything that is ignored here, with its rule. |
@@ -208,9 +209,11 @@ deleted here, still on the remote
     srcsync track NAME      copied back      stays
     srcsync untrack NAME    stays deleted    stays, not shown again
     srcsync delete NAME     stays deleted    deleted for good
+    srcsync delete          stay deleted     all of these deleted for good
 ```
 
-After `srcsync delete` other machines keep their copy, and a run there shows the project as deleted on the
+`srcsync delete` without a name lists them again, with their sizes, and asks once. When none of the machine's projects are
+there it refuses: a disk that isn't mounted looks as if everything had been deleted. After a delete other machines keep their copy, and a run there shows the project as deleted on the
 remote, with the commands for that.
 
 ## The first sync, and starting over

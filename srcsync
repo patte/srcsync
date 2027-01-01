@@ -15,6 +15,7 @@
   srcsync track PROJECT...    sync a project here; where it is missing, the next run copies it
   srcsync untrack PROJECT...  stop syncing a project here; both copies stay
   srcsync delete PROJECT...   delete the remote's copy of a project that isn't here (any more); asks first (-y: doesn't)
+  srcsync delete              the same for all that were deleted here: lists them and asks once
   srcsync keep PROJECT mine|theirs
                               after a conflict: one side wins for what both changed in PROJECT
   srcsync why PATH...         is this path synced or ignored, and which rule says so
@@ -971,7 +972,8 @@ def show_left_out(config, picked):
         ("(do nothing)", "stays deleted", "stays, shown again next time"),
         ("srcsync track NAME", "copied back", "stays"),
         ("srcsync untrack NAME", "stays deleted", "stays, not shown again"),
-        ("srcsync delete NAME", "stays deleted", "deleted for good")])
+        ("srcsync delete NAME", "stays deleted", "deleted for good"),
+        *[("srcsync delete", "stay deleted", "all of these deleted for good")] * (len(picked.deleted_here) > 1)])
     section("deleted on the remote, still here", picked.deleted_there, [
         ("(do nothing)", "stays, shown again", "stays deleted"),
         ("srcsync track NAME", "stays", "copied back"),
@@ -1071,7 +1073,6 @@ def pick(config, rules, here, remote, projects, only, known, mine_wins):
         else:
             picked.paths.append(p)
             picked.one_sided[p] = config.root if is_here else config.remote_root
-    picked.found = scan(rules, picked.paths)
     return picked
 
 
@@ -1108,6 +1109,7 @@ def sync(options, only=None):
         show_left_out(config, picked)
         say()
         die("nothing to sync", 1)
+    picked.found = scan(rules, picked.paths)
     say(f"{len(picked.paths)} projects, {len(picked.found.ignored)} paths ignored ({time.time() - started:.1f} s)")
     write_profile(config, rules, remote, picked, options.mine_wins)
     met = rules_met(picked.found.ignored)
@@ -1223,6 +1225,8 @@ def untrack(names):
 
 def delete(names, yes):
     """The remote's copy, for good. Never what is here: that is the user's own rm."""
+    if not names:
+        return delete_all(yes)
     config = Config()
     rules = Rules(config)
     projects, names = Projects(config, rules), [config.project(n) for n in names]
@@ -1237,21 +1241,61 @@ def delete(names, yes):
         if name in there:
             say(f"{name} on the remote: {remote.describe(name)}")
             say("Other machines keep their copies." if name in known else "It was never synced here, so this may be the only copy.")
-            if not yes and not (sys.stdin.isatty() and sys.stdout.isatty()):
-                die("nothing deleted. Without a terminal to ask at this needs -y")
-            if not yes and ask("delete it there for good? [y/N] ") not in ("y", "yes"):
-                say("nothing deleted")
+            if not yes and not confirmed("delete it there for good?", "-y"):
                 code = 1
                 continue
             remote.delete(name)
             say(f"{name}: deleted on the remote")
         else:
             say(f"{name}: neither here nor on remote")
-        if name in projects.names:
-            projects.change(remove=name)
-        known.discard(name)
-        save_set("known", known)
+        forget(name, projects, known)
     return code
+
+
+def delete_all(yes):
+    """The same for what a run lists as deleted here. It is worked out now, so somebody has to see it first."""
+    if yes:
+        die("nothing deleted. -y needs the names: srcsync delete -y PROJECT...")
+    config = Config()
+    rules, here = Rules(config), Here(config)
+    projects = Projects(config, rules)
+    lock()
+    remote, known = Remote(config), load_set("known") or set()
+    picked = pick(config, rules, here, remote, projects, None, known, mine_wins=False)
+    if not picked.deleted_here:
+        say("nothing to delete: the remote has no project that was deleted here")
+        return 0
+    # A disk that isn't mounted looks as if everything had been deleted.
+    still_here, = on_sides(rules, [here], [p for p in picked.paths + picked.deleted_there if os.path.basename(p) != IGNORE_FILE])
+    if not still_here:
+        die(f"nothing deleted. None of this machine's projects are in {config.root}. If that is right: srcsync delete PROJECT...")
+    width = max(map(len, picked.deleted_here))
+    section("deleted here, still on the remote", [f"{name:<{width}}   {remote.describe(name)}" for name in picked.deleted_here])
+    say("\nOther machines keep their copies.")
+    count = len(picked.deleted_here)
+    if not confirmed(f"delete {f'these {count}' if count > 1 else 'it'} on the remote for good?", "the names and -y"):
+        return 1
+    for name in picked.deleted_here:
+        remote.delete(name)
+        say(f"{name}: deleted on the remote")
+        forget(name, projects, known)
+    return 0
+
+
+def confirmed(question, otherwise):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        die(f"nothing deleted. Without a terminal to ask at this needs {otherwise}")
+    if ask(question + " [y/N] ") in ("y", "yes"):
+        return True
+    say("nothing deleted")
+    return False
+
+
+def forget(name, projects, known):
+    if name in projects.names:
+        projects.change(remove=name)
+    known.discard(name)
+    save_set("known", known)
 
 
 def ls():
@@ -1324,7 +1368,7 @@ def main(argv):
         commands.add_parser(run.__name__).set_defaults(run=run)
     for run, what in ((track, "PROJECT"), (untrack, "PROJECT"), (delete, "PROJECT"), (why, "PATH")):
         command = commands.add_parser(run.__name__)
-        command.add_argument("names", nargs="+", metavar=what)
+        command.add_argument("names", nargs="*" if run is delete else "+", metavar=what)
         command.set_defaults(run=run)
         if run is delete:
             command.add_argument("-y", "--yes", action="store_true")

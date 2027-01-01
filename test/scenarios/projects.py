@@ -65,6 +65,41 @@ def removed_then_wanted_again():
 
 
 @scenario
+def delete_all_that_was_deleted():
+    """`srcsync delete` without a name: what a run lists as deleted here, with one question, and nothing else."""
+    def there():
+        return must(HUB, "cd /src && find * -name .git -prune -o -type f -print | LC_ALL=C sort").splitlines()
+    baseline()
+    must(A, "cd ~/src && mkdir -p p3 p4 left grp/in 'my old' && for p in p3 p4 left grp/in 'my old'; do echo 1 > \"$p/f\"; done && srcsync")
+    must(HUB, "cd /src && mkdir theirs && echo 1 > theirs/f && chown -R srcsync: theirs && rm -r p4")
+    code, out = terminal(A, "srcsync delete", "y")
+    check("nothing was deleted here: it says so, exit 0", code == 0 and "nothing to delete" in out and "[y/N]" not in out, out)
+    must(A, "srcsync untrack left && cd ~/src && rm -r p3 left 'my old'")
+    before = there()
+    for what, run in (("-y", lambda: sh(A, "srcsync delete -y")), ("no terminal", lambda: sh(A, "srcsync delete")), ("Enter", lambda: terminal(A, "srcsync delete", "")), ("n", lambda: terminal(A, "srcsync delete", "n"))):
+        code, out = run()
+        check(f"{what}: nothing deleted, and not exit 0", code != 0 and "nothing deleted" in out and there() == before, out)
+    check("it listed them with their sizes, and asked once", re.search(r"^deleted here, still on the remote\n  my old   \S+, 1 files, last changed \S+\n  p3       \S+, 1 files, last changed \S+\n\n"
+          r"Other machines keep their copies\.\ndelete these 2 on the remote for good\? \[y/N\]", out, re.MULTILINE) and out.count("[y/N]") == 1, out)
+    code, out = terminal(A, "srcsync delete", "y")
+    check("y: those two are gone", code == 0 and there() == [f for f in before if not f.startswith(("p3/", "my old/"))] and sh(HUB, "ls -d /src/p3 '/src/my old'")[1].count("No such file") == 2, out)
+    code, out = sync(A)
+    check("the untracked one, the one that only the remote has and the one deleted there weren't touched", sh(HUB, "cat /src/left/f /src/theirs/f")[1] == "1\n1\n" and "deleted here" not in out
+          and "\ndeleted on the remote, still here\n  p4\n" in out, out)
+    must(A, "srcsync untrack p4; srcsync; mv ~/src ~/elsewhere && mkdir ~/src && touch ~/src/.DS_Store")
+    before = there()
+    code, out = terminal(A, "srcsync delete", "y")
+    empty = code == 3 and "None of this machine's projects are in" in out and "[y/N]" not in out
+    must(A, "rmdir ~/src 2>/dev/null || rm -r ~/src")
+    code, out2 = terminal(A, "srcsync delete", "y")
+    check("none of the projects are there, or not even the folder: it refuses", empty and code == 3 and "[y/N]" not in out2 and there() == before, out + out2)
+    must(A, "mv ~/elsewhere ~/src && printf 'proj1\\n# mine\\ngrp/in\\n' > ~/.config/srcsync/projects && srcsync && rm -r ~/src/grp/in")
+    code, out = terminal(A, "srcsync delete", "y")
+    check("one that is on the list by its path: asked as one, and it leaves the list", code == 0 and "delete it on the remote for good?" in out
+          and must(A, "cat ~/.config/srcsync/projects") == "proj1\n# mine\n" and sh(HUB, "test -e /src/grp/in")[0] != 0, out)
+
+
+@scenario
 def deleted_where_everything_syncs():
     """Several projects deleted on a machine with *: one note, at every run, until each has its answer."""
     baseline()
