@@ -91,7 +91,7 @@ A plain `srcsync` takes these, also combined (`-vn`):
 What you confirm is what happens: a file that changes while the question is open is left alone.
 
 Exit codes: `0` all in sync; `1` something was left alone and is named, such as a conflict or a deleted
-project, or you said no; `2` single files failed, the rest is synced; `3` or more, nothing was synced.
+project, or you said no; `2` single files failed, the rest is synced; `3` or more, the run didn't finish.
 
 ## What is synced
 
@@ -146,8 +146,8 @@ A run also names every rule it meets for the first time ("newly ignored").
 
 What changed on one side crosses. What changed on both is left alone and listed, and each side keeps
 its own; nothing is overwritten. `srcsync keep PROJECT mine|theirs` then lets one side win for those
-files, and `srcsync -i` asks about each one and can show the difference. If both machines committed in a repo, each keeps its branch, and the other's file changes
-arrive as uncommitted changes.
+files, and `srcsync -i` asks about each one and can show the difference. If both machines committed in
+a repo, each keeps its branch, and the other's file changes arrive as uncommitted changes.
 
 ## Deletions
 
