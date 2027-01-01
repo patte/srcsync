@@ -122,7 +122,7 @@ def only_on_the_remote():
 
 
 PATTERNS = ["a", "a*", "*", "?", "??", "*b", ".*", ".a*", "[ab]", "[!a]*", "x[!a]z", "x[a-]z", "x[a!]z", "a.b", "a+b", "a(b)", "$a", "^a", "a\\b", "a|b",
-            "{a}", "{a,b}", "[[]a]", "a]", "?->*", "a,b", "/a", "/s/a", "s/a*", "/s/*", "s", "a[", "*'*", "/*/ab", "*>b", "a/", "**/a", "**/s/a", "s/**", "s/**/a", "**/s/**/ab", "**"]
+            "{a}", "{a,b}", "[[]a]", "a]", "?->*", "a,b", "/a", "/s/a", "s/a*", "/s/*", "s", "a[", "*'*", "/*/ab", "*>b", "a/", "**/a", "**/s/a", "s/**", "s/**/a", "**/s/**/ab", "**", "*\n!a", "!ab\na*", "s\n!/s", "s\n!/s/a", "/s/*\n!**/ab", "a*\n!*b\nab"]
 NAMES = ["a", "ab", "abc", "a.b", "a-b", "a b", ".a", ".ab", "[a]", "a]", "{a}", "a,b", "a+b", "a(b)", "$a", "^a", "a\\b", "a|b", "xaz", "x-z", "x!z", "a->b",
          "#a", "a'b", "A"]
 
@@ -184,6 +184,27 @@ def not_inside_git():
     check("git's message files stay, a file of such a name outside .git travels", sh(HUB, "cd /src/proj1 && test -e NOTES_EDITMSG && ! test -e .git/COMMIT_EDITMSG")[0] == 0)
     out = must(A, "cd ~/src/proj1 && srcsync why .git/.DS_Store .git/COMMIT_EDITMSG NOTES_EDITMSG")
     check("why says so", out == "ignored  proj1/.git/.DS_Store  (.DS_Store is never synced)\nignored  proj1/.git/COMMIT_EDITMSG  (*_EDITMSG is never synced)\nsynced   proj1/NOTES_EDITMSG\n", out)
+
+
+@scenario
+def synced_all_the_same():
+    """A ! line beats every other rule, on both sides."""
+    baseline()
+    must(A, "cd ~/src/proj1 && mkdir -p tools/target/node_modules target logs && touch tools/target/keep.cfg tools/target/node_modules/x target/out logs/keep.log logs/other.log "
+            "&& printf '!/tools/target\\n*.log\\n!keep.log\\n' > .srcsyncignore && mkdir ~/src/venv && echo 1 > ~/src/venv/f && echo '!/venv' > ~/src/.srcsyncignore")
+    code, out = sync(A)
+    want = ["proj1/.srcsyncignore", "proj1/file1.txt", "proj1/file2.txt", "proj1/file3.txt", "proj1/logs/keep.log", "proj1/sub/data.txt", "proj1/tools/target/keep.cfg"]
+    check("what it names travels, never-synced names included, and nothing else", code == 0 and hub_files("proj1") == want and sh(HUB, "test -e /src/venv/f")[0] == 0, out + str(hub_files("proj1")))
+    code, out = sh(A, "cd ~/src/proj1 && srcsync why tools/target/keep.cfg tools/target/node_modules target logs/keep.log logs/other.log; srcsync ls")
+    check("why names the line", "synced   proj1/tools/target/keep.cfg  (proj1/.srcsyncignore: !/tools/target)\n" in out and "synced   proj1/logs/keep.log  (proj1/.srcsyncignore: !keep.log)\n" in out
+          and "(node_modules is never synced)" in out and "(target is never synced)" in out and "ignored  proj1/logs/other.log  (proj1/.srcsyncignore: *.log)\n" in out, out)
+    check("ls shows a project of such a name", re.search(r"^\* venv +here and on remote$", out, re.MULTILINE), out)
+    must(HUB, "cd /src/proj1 && mkdir new && truncate -s 130M new/keep.log new/other.log new/ok && chown -R srcsync: new")
+    code, out = sync(A, "-n")
+    check("what is large there is named by the same rules", "\n  proj1/new/keep.log    130 MiB\n  proj1/new/ok          130 MiB\n" in out and "other" not in out, out)
+    must(HUB, "cd /src/proj1/new && truncate -s 1 keep.log other.log ok")
+    code, out = sync(A)
+    check("and comes by them", code == 0 and must(A, "ls ~/src/proj1/new").split() == ["keep.log", "ok"], out)
 
 
 @scenario

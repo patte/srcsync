@@ -137,9 +137,11 @@ scratch             # a name, at any depth below this folder
 /videos/raw         # a path from this folder
 *.iso
 **/gen/*.js         # a path at any depth; ** stands for any folders, or none
+!/tools/target      # synced all the same
 ```
 
-A slash at the end makes no difference.
+A slash at the end makes no difference. A line with `!` beats every other rule, the built-in list included, wherever it stands.
+As in git it can't bring back what is inside a folder that is ignored itself.
 
 A rule holds on both sides: a file that only the remote has and a rule names is neither deleted
 there nor copied here. Inside `.git` only the one for `.DS_Store` counts: a branch
@@ -249,7 +251,7 @@ export GIT_OPTIONAL_LOCKS=0
 - **All machines log in to the hub as one user.** Each can read the whole synced folder and the
   hub's host key, and by changing `.git/hooks` or `.git/config` in a project it can run code on the others.
 - **Files committed inside a never-synced folder**, such as `node_modules`, don't travel: git on the other
-  machine shows them as deleted.
+  machine shows them as deleted. A line such as `!/tools/target` in a `.srcsyncignore` lets that folder travel.
 - Names that differ only in case, or only in Unicode form, can't both exist on a Mac; they are
   skipped with a message.
 

@@ -361,15 +361,20 @@ def python_regex(regex):
 @dataclass(frozen=True)
 class Rule:
     """A line of an ignore file. Without a slash it is a name at any depth below the file's folder, with one a
-    path from that folder."""
+    path from that folder. With a ! it syncs what other rules would hold back."""
     folder: str
     pattern: str
 
     @functools.cached_property
     def regex(self):
         below = escaped(self.folder) + "/" if self.folder else ""
-        path = self.pattern.strip("/")
-        return below + ("" if "/" in path or self.pattern.startswith("/") else "(.*/)?") + path_regex(path)
+        pattern = self.pattern.lstrip("!")
+        path = pattern.strip("/")
+        return below + ("" if "/" in path or pattern.startswith("/") else "(.*/)?") + path_regex(path)
+
+    @property
+    def keeps(self):
+        return self.pattern.startswith("!")
 
     @property
     def file(self):
@@ -404,11 +409,17 @@ class RuleSet:
     """Rules that hold for the same folder, as one regex."""
 
     def __init__(self, rules):
-        self.rules, self.any = rules, python_regex("|".join(r.regex for r in rules) or "(?!)")
+        self.rules = sorted(rules, key=lambda r: not r.keeps)  # a ! line beats the others
+        self.any = python_regex("|".join(r.regex for r in rules if not r.keeps) or "(?!)")
 
     def which(self, path):
-        """The first of them that names this path, or None"""
+        """The rule that decides about this path, or None when nothing would hold it back"""
         return next(r for r in self.rules if python_regex(r.regex).fullmatch(path)) if self.any.fullmatch(path) else None
+
+
+def and_above(path):
+    """This path and the folders above it, the topmost first."""
+    return [path[:i] for i, c in enumerate(path + "/") if c == "/"]
 
 
 class Rules:
@@ -433,12 +444,18 @@ class Rules:
         return self.sets[folder]
 
     def names(self, path):
-        """The rule for this path itself, or None"""
-        return self.inside(os.path.dirname(path)).which(path)
+        """The rule that holds this path itself back, or None"""
+        rule = self.inside(os.path.dirname(path)).which(path)
+        return None if rule and rule.keeps else rule
 
     def holds_back(self, path):
         """The rule that keeps this path from being synced, its own or that of a folder above it, or None"""
-        return next(filter(None, (self.names(path[:i]) for i, c in enumerate(path + "/") if c == "/")), None)
+        return next(filter(None, map(self.names, and_above(path))), None)
+
+    def keeps(self, path):
+        """The ! line without which this path, or a folder above it, would be held back, or None"""
+        rules = (self.inside(os.path.dirname(p)).which(p) for p in reversed(and_above(path)))
+        return next((rule for rule in rules if rule and rule.keeps), None)
 
     def walk(self, top):
         """os.walk through what is synced, by paths from the root. -> (folder, folders in it, files in it, {name: the rule
@@ -447,7 +464,7 @@ class Rules:
         for dirpath, dirnames, filenames in os.walk(full) if not os.path.islink(full) else ():
             folder = os.path.relpath(dirpath, self.root)
             rules = self.inside(folder)
-            held = {name: rule for name in dirnames + filenames if (rule := rules.which(f"{folder}/{name}"))}
+            held = {name: rule for name in dirnames + filenames if (rule := rules.which(f"{folder}/{name}")) and not rule.keeps}
             dirnames[:] = [d for d in dirnames if d not in held]
             yield folder, dirnames, [f for f in filenames if f not in held], held
 
@@ -457,12 +474,13 @@ class Rules:
     def profile(self):
         """The same for Unison. An ignorenot is stronger than every ignore."""
         ends = [name.lstrip("*") for name in NEVER_IN_GIT]
-        return [f"ignore = Regex {r.regex}" for r in self.all()] + [rf"ignorenot = Regex (.*/)?\.git/.*({not_ending(ends)})"]
+        return [f"ignore{'not' if r.keeps else ''} = Regex {r.regex}" for r in self.all()] + [rf"ignorenot = Regex (.*/)?\.git/.*({not_ending(ends)})"]
 
     def find(self):
         """The same as a test for GNU find, in paths that start with ./ and outside .git"""
-        regex = r"\./(" + "|".join(r.regex for r in self.all()) + ")"
-        return f"-regextype posix-extended ! -path '*/.git/*' -{'iregex' if CASE else 'regex'} {shlex.quote(regex)}"
+        def named(keeps):
+            return ("-iregex " if CASE else "-regex ") + shlex.quote(r"\./(" + "|".join(r.regex for r in self.all() if r.keeps == keeps) + ")")
+        return f"-regextype posix-extended ! -path '*/.git/*' {named(False)} ! {named(True)}"
 
 
 def read_ignore_file(root, folder):
@@ -1208,7 +1226,7 @@ def ls():
     config = Config()
     rules = Rules(config)
     projects = Projects(config, rules)
-    there, here = ({n for n in side.listing() if not rules.never.which(n)} for side in (Remote(config), Here(config)))
+    there, here = ({n for n in side.listing() if not isinstance(rules.names(n), Never)} for side in (Remote(config), Here(config)))
     picked = {p.split("/")[0] for p in projects.among(there | here)}
     for name in sorted(there | here | picked):
         where = "here and on remote" if name in here and name in there else "here" if name in here else "remote" if name in there else "gone"
@@ -1244,7 +1262,8 @@ def why(names):
             say(f"ignored  {rel}  ({top} isn't tracked on this machine: `srcsync track {top}`)")
         else:
             by_git = subprocess.run(["git", "-C", os.path.dirname(full), "check-ignore", "-q", full], capture_output=True, check=False).returncode == 0
-            say(f"synced   {rel}" + ("  (git ignores it, but srcsync doesn't follow .gitignore)" if by_git else ""))
+            reason = rules.keeps(rel) or (by_git and "git ignores it, but srcsync doesn't follow .gitignore")
+            say(f"synced   {rel}" + (f"  ({reason})" if reason else ""))
             below = sorted(scan(rules, [rel]).ignored.items())
             for path, rule in below[:15]:
                 say(f"  ignored  {path}  ({rule})")
