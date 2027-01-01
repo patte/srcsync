@@ -51,12 +51,12 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-# Never synced: these belong to one machine. A name at any depth, or a/b for the end of a path. `never` in the config replaces the list.
+# Never synced: these belong to one machine. Patterns as in a .srcsyncignore in the root. `never` in the config replaces the list.
 NEVER = [
     "node_modules", ".pnpm-store", ".venv", "venv", "target", "__pycache__", ".pytest_cache",
     ".mypy_cache", ".ruff_cache", ".cache", ".next", ".svelte-kit", ".turbo", ".parcel-cache",
     ".terraform", ".gradle", ".tox", ".ansible", ".astro", ".playwright-mcp", "playwright-report", "test-results",
-    "*.tsbuildinfo", "erl_crash.dump", "*.aux", "*.fls", "*.fdb_latexmk", "*.synctex.gz", "project.inlang/cache",
+    "*.tsbuildinfo", "erl_crash.dump", "*.aux", "*.fls", "*.fdb_latexmk", "*.synctex.gz", "**/project.inlang/cache",
     ".DS_Store",
 ]
 # Inside .git only these stay behind: a branch may be called target. Finder leaves the one, and git rewrites the others in place,
@@ -70,7 +70,7 @@ STATE = os.environ.get("SRCSYNC_STATE") or os.path.expanduser("~/.local/state/sr
 
 def defaults():
     """The setting as it goes, commented out, into a new config."""
-    say("# never synced (a name at any depth, a/b the end of a path):\n#never = " + " ".join(NEVER))
+    say("# never synced (patterns as in a .srcsyncignore in the root):\n#never = " + " ".join(NEVER))
     return 0
 
 
@@ -349,7 +349,8 @@ def name_regex(glob):
 
 
 def path_regex(glob):
-    return "/".join(map(name_regex, glob.split("/")))
+    """The same for a path. ** stands for any folders, or none."""
+    return "/".join(".*" if name == "**" else name_regex(name) for name in glob.split("/")).replace(".*/", "(.*/)?")
 
 
 @functools.cache
@@ -379,11 +380,7 @@ class Rule:
 
 
 class Never(Rule):
-    """An entry of the built-in list: a name at any depth, or a/b for the end of a path."""
-
-    @functools.cached_property
-    def regex(self):
-        return "(.*/)?" + path_regex(self.pattern.strip("/"))
+    """An entry of the built-in list."""
 
     def __str__(self):
         return self.pattern + " is never synced"

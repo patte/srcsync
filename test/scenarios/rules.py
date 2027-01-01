@@ -45,10 +45,10 @@ def what_git_ignores_travels():
     must(A, "cd ~/src/keep && mkdir -p app/project.inlang/cache/plugins app/cache cache && touch app/project.inlang/settings.json app/project.inlang/cache/plugins/x app/cache/x cache/x")
     code, out2 = sync(A)
     files = {f for f in hub_files("keep") if "cache" in f or "inlang" in f}
-    check("the end of a path on the built-in list: that folder stays, others of its name travel",
+    check("a path on the built-in list: that folder stays at any depth, others of its name travel",
           code == 0 and files == {"keep/app/project.inlang/settings.json", "keep/app/cache/x", "keep/cache/x"}, out2 + str(files))
     code, out2 = sh(A, "cd ~/src/keep && srcsync why app/project.inlang/cache app/project.inlang/cache/plugins/x app/cache")
-    check("why says so", out2.count("(project.inlang/cache is never synced)\n") == 2 and "synced   keep/app/cache\n" in out2, out2)
+    check("why says so", out2.count("(**/project.inlang/cache is never synced)\n") == 2 and "synced   keep/app/cache\n" in out2, out2)
     check("and is named once", "\nnewly ignored\n  keep/out\n  keep/run.log   (*.log)\n" in out and "newly ignored" not in sync(A)[1], out)
     must(B, "srcsync track keep && srcsync && echo 'from b' >> ~/src/keep/notes.md && srcsync")
     code, out = sync(A)
@@ -92,10 +92,10 @@ def list_in_the_config():
     code, out = sh(A, "srcsync defaults")
     check("`srcsync defaults` prints the list, commented out", code == 0 and "\n#never = node_modules " in out, out)
     must(A, "cd ~/src/keep && mkdir -p skipme1 .venv src/gen src/other && touch skipme1/s.txt .venv/v src/gen/a.out src/gen/a.txt src/other/a.out "
-            "&& echo 'never = node_modules skipme* gen/*.out' >> ~/.config/srcsync/config")
+            "&& echo 'never = node_modules/ skipme* **/gen/*.out' >> ~/.config/srcsync/config")
     code, out = sync(A)
     files = set(hub_files("keep"))
-    check("`never` replaces the list, and takes patterns, also in the end of a path", code == 0 and {"keep/.venv/v", "keep/src/gen/a.txt", "keep/src/other/a.out"} <= files
+    check("`never` replaces the list, and takes the patterns of an ignore file", code == 0 and {"keep/.venv/v", "keep/src/gen/a.txt", "keep/src/other/a.out"} <= files
           and not files & {"keep/skipme1/s.txt", "keep/src/gen/a.out", "keep/node_modules/dep/index.js"}, out + str(sorted(files)))
     check("why follows the setting", "ignored  keep/skipme1  (skipme* is never synced)" in must(A, "srcsync why ~/src/keep/skipme1"))
     must(A, "sed -i 's/^never = .*/never = *_cache/' ~/.config/srcsync/config && mkdir ~/src/keep/.foo_cache && echo x > ~/src/keep/.foo_cache/f")
@@ -122,7 +122,7 @@ def only_on_the_remote():
 
 
 PATTERNS = ["a", "a*", "*", "?", "??", "*b", ".*", ".a*", "[ab]", "[!a]*", "x[!a]z", "x[a-]z", "x[a!]z", "a.b", "a+b", "a(b)", "$a", "^a", "a\\b", "a|b",
-            "{a}", "{a,b}", "[[]a]", "a]", "?->*", "a,b", "/a", "/s/a", "s/a*", "/s/*", "s", "a[", "*'*", "/*/ab", "*>b"]
+            "{a}", "{a,b}", "[[]a]", "a]", "?->*", "a,b", "/a", "/s/a", "s/a*", "/s/*", "s", "a[", "*'*", "/*/ab", "*>b", "a/", "**/a", "**/s/a", "s/**", "s/**/a", "**/s/**/ab", "**"]
 NAMES = ["a", "ab", "abc", "a.b", "a-b", "a b", ".a", ".ab", "[a]", "a]", "{a}", "a,b", "a+b", "a(b)", "$a", "^a", "a\\b", "a|b", "xaz", "x-z", "x!z", "a->b",
          "#a", "a'b", "A"]
 

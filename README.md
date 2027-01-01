@@ -111,8 +111,8 @@ project, or you said no; `2` single files failed, the rest is synced; `3` or mor
 ## What is synced
 
 1. **Never synced, anywhere**: `node_modules`, `.venv`, `target`, `__pycache__`, caches, test reports and the
-   like. `srcsync defaults` prints the list; `never = …` in `~/.config/srcsync/config` replaces it. An
-   entry is a name at any depth, or the end of a path such as `project.inlang/cache`.
+   like. `srcsync defaults` prints the list; `never = …` in `~/.config/srcsync/config` replaces it, with
+   patterns like those below.
 2. **What a `.srcsyncignore` names** isn't synced either.
 3. **Everything else is synced**: `.git`, and also what git ignores. A `.env`, notes or a local database aren't
    in git for good reasons, but you need them to continue.
@@ -136,7 +136,10 @@ A `.srcsyncignore` can sit in any folder, holds for the tree below it and is syn
 scratch             # a name, at any depth below this folder
 /videos/raw         # a path from this folder
 *.iso
+**/gen/*.js         # a path at any depth; ** stands for any folders, or none
 ```
+
+A slash at the end makes no difference.
 
 A rule holds on both sides: a file that only the remote has and a rule names is neither deleted
 there nor copied here. Inside `.git` only the one for `.DS_Store` counts: a branch
