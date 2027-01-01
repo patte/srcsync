@@ -90,3 +90,20 @@ def on_this_mac():
     code, out = mac(f"{srcsync}; {srcsync} track macproj && {srcsync} && ls macproj")
     check("emptied on the hub, `track` on the Mac: it is copied back there and stays here", code == 0 and "deleted on the remote" in out and "one.txt" in out.split("done in")[-1].split()
           and must(HUB, "cat /src/macproj/one.txt").startswith("one"), out)
+
+    # A project, and a repo below one, with an umlaut in two parts.
+    for name in ("Bu\u0308ro", "plain/Mu\u0308ll", "Tu\u0308r"):
+        os.makedirs(os.path.join(root, name))
+        mac("git init -q -b main && echo one > f && git add -A && git commit -q -m one", cwd=os.path.join(root, name))
+    first = mac(srcsync)[1]
+    must(B, "srcsync track B\u00fcro plain && srcsync && cd ~/src && for d in B\u00fcro plain/M\u00fcll; do (cd $d && echo two >> f && git commit -q -a -m two); done && srcsync")
+    for name in ("Bu\u0308ro", "plain/Mu\u0308ll"):
+        mac("chmod u+x f && chmod u-x f && git status", cwd=os.path.join(root, name))
+    code, out = mac(srcsync)
+    check("an umlaut in a project's name: one and the same project on both sides, and a repo that the Mac only looked at gets b's commit", code == 0
+          and re.search("^  B\u00fcro +1$", first, re.MULTILINE) and out.count("only looked at here, the remote's is taken") == 2 and "deleted" not in out
+          and mac("cat Bu\u0308ro/f plain/Mu\u0308ll/f")[1] == "one\ntwo\n" * 2, first + out)
+    must(HUB, "rm -r /src/T\u00fcr")
+    code, out = mac(f"{srcsync}; {srcsync} ls")
+    check("deleted on the hub after its first copy: it isn't copied back there, and `ls` has each project once", "\ndeleted on the remote, still here\n  T\u00fcr\n" in out
+          and re.search("^\\* B\u00fcro +here and on remote$", out, re.MULTILINE) and re.search("^\\* T\u00fcr +here$", out, re.MULTILINE) and sh(HUB, "test -e /src/T\u00fcr")[0] != 0, out)

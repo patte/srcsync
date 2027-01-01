@@ -85,6 +85,18 @@ def say(message=""):
     print(message, flush=True)
 
 
+# --- paths --------------------------------------------------------------------------------------
+
+def composed(text):
+    """On a Mac \u00fc can be one letter or u and its dots, for the same file. Unison sends the one letter, so in here every path
+    has that form, wherever it comes from."""
+    return text if text.isascii() or sys.platform != "darwin" else unicodedata.normalize("NFC", text)
+
+
+def relative(path, root):
+    return composed(os.path.relpath(path, root))
+
+
 # --- config -------------------------------------------------------------------------------------
 
 class Config:
@@ -114,7 +126,7 @@ class Config:
 
     def project(self, name):
         """What a person typed -> the name of a project: its path below the root."""
-        name = name.rstrip("/")
+        name = composed(name.rstrip("/"))
         if not name or os.path.isabs(name) or os.path.normpath(name) != name or name.split("/")[0] in (".", "..") \
                 or name[0] in "!#" or "\n" in name:
             die(f"{name or '/'} is not a project. Give its path below {self.root}, such as proj1 or group/proj2")
@@ -162,7 +174,7 @@ class Projects:
 
     @staticmethod
     def entry(line):
-        return line.strip().rstrip("/")
+        return composed(line.strip().rstrip("/"))
 
     def __str__(self):
         if self.everything:
@@ -302,12 +314,12 @@ class Here:
         self.root = config.root
 
     def listing(self):
-        return os.listdir(self.root) if os.path.isdir(self.root) else []
+        return [composed(name) for name in os.listdir(self.root)] if os.path.isdir(self.root) else []
 
     def contents(self, paths):
         def names(full):
             try:
-                return os.listdir(full) if os.path.isdir(full) and not os.path.islink(full) else [""] * os.path.lexists(full)
+                return [composed(name) for name in os.listdir(full)] if os.path.isdir(full) and not os.path.islink(full) else [""] * os.path.lexists(full)
             except PermissionError:
                 return [""]
         return {p: names(os.path.join(self.root, p)) for p in paths}
@@ -330,11 +342,6 @@ class Here:
 
 # As soon as one side is a Mac, Unison ignores case, in the rules too.
 CASE = re.IGNORECASE if sys.platform == "darwin" else 0
-
-
-def composed(text):
-    """On a Mac \u00fc can be one letter or u and its dots. Unison takes the two for the same there."""
-    return text if text.isascii() or sys.platform != "darwin" else unicodedata.normalize("NFC", text)
 
 
 def escaped(text):
@@ -379,7 +386,7 @@ class Rule:
 
     @functools.cached_property
     def regex(self):
-        below = escaped(composed(self.folder)) + "/" if self.folder else ""
+        below = escaped(self.folder) + "/" if self.folder else ""
         pattern = self.pattern.lstrip("!")
         path = pattern.strip("/")
         return below + ("" if "/" in path or pattern.startswith("/") else "(.*/)?") + path_regex(path)
@@ -426,7 +433,6 @@ class RuleSet:
 
     def which(self, path):
         """The rule that decides about this path, or None when nothing would hold it back"""
-        path = composed(path)
         return next(r for r in self.rules if python_regex(r.regex).fullmatch(path)) if self.any.fullmatch(path) else None
 
 
@@ -482,8 +488,9 @@ class Rules:
         that holds it back})"""
         full = os.path.join(self.root, top)
         for dirpath, dirnames, filenames in os.walk(full) if not os.path.islink(full) else ():
-            folder = os.path.relpath(dirpath, self.root)
+            folder = relative(dirpath, self.root)
             rules = self.inside(folder)
+            dirnames[:], filenames = map(composed, dirnames), list(map(composed, filenames))
             held = {name: rule for name in dirnames + filenames if (rule := rules.which(f"{folder}/{name}")) and not rule.keeps}
             dirnames[:] = [d for d in dirnames if d not in held]
             yield folder, dirnames, [f for f in filenames if f not in held], held
@@ -523,7 +530,7 @@ def indexes_in(root, repos):
     found = []
     for repo in repos:
         for dirpath, dirnames, filenames in os.walk(os.path.join(root, repo, ".git")):
-            rel = os.path.relpath(dirpath, root)
+            rel = relative(dirpath, root)
             if "index" in filenames and INDEX.fullmatch(os.path.join(rel, "index")):
                 found.append(os.path.join(rel, "index"))
             if os.path.basename(dirpath) == ".git":
@@ -537,7 +544,7 @@ def repos_in(root, paths):
     for path in paths:
         for dirpath, dirnames, _ in os.walk(os.path.join(root, path)):
             if os.path.basename(dirpath) == ".git":
-                found.append(os.path.relpath(os.path.dirname(dirpath), root))
+                found.append(relative(os.path.dirname(dirpath), root))
                 dirnames[:] = []
     return found
 
@@ -774,7 +781,7 @@ class Unison:
         os.close(slave)
         atexit.register(process.terminate)
         while self.listen(master):
-            if QUESTION.search(question := self.rest.decode("utf-8", "surrogateescape")):
+            if QUESTION.search(question := composed(self.rest.decode("utf-8", "surrogateescape"))):
                 self.rest = b""
                 self.show("")
                 if self.over:
@@ -802,7 +809,7 @@ class Unison:
             chunk = b""
         *parts, self.rest = re.split(rb"(\r?\n|\r(?=[^\n]))", self.rest + chunk + (b"" if chunk else b"\n"))
         for text, end in zip(parts[::2], parts[1::2]):
-            self.hear(text.decode("utf-8", "surrogateescape"), passing=end == b"\r")
+            self.hear(composed(text.decode("utf-8", "surrogateescape")), passing=end == b"\r")
         return bool(chunk)
 
     def show(self, text):
@@ -1275,7 +1282,7 @@ def why(names):
     for argument in names:
         full = os.path.abspath(argument)
         full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
-        rel = os.path.relpath(full, config.root)
+        rel = relative(full, config.root)
         top = rel.split("/")[0]
         if top == ".." or rel == ".":
             say(f"{argument}: not inside {config.root}")
