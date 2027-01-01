@@ -281,11 +281,16 @@ def many_conflicts():
 
 
 EVERYTHING = """remote: connecting
-7 projects, 4 paths ignored (N s)
+7 projects, 3 paths ignored (N s)
 
 to remote
   proj1       1
-  proj2       1
+  proj2       2
+
+large, and new on the remote
+  proj2/data/dump.sql    150 MiB
+
+  to leave it out: a line /data/dump.sql in proj2/.srcsyncignore
 
 newly ignored
   proj1/debug.log   (*.log)
@@ -318,7 +323,7 @@ changed here and on the remote
     srcsync keep proj1 mine      stays                 replaced by yours
     srcsync keep proj1 theirs    replaced by theirs    stays
 
-done in N s: 2 transferred, 1 skipped, 0 failed
+done in N s: 3 transferred, 1 skipped, 0 failed
 """
 ONLY_THERE = """
 only on the remote
@@ -339,7 +344,7 @@ def what_it_says():
     must(A, "cd ~/src && for p in lost1 lost2 photos; do mkdir $p && echo 1 > $p/f; done && srcsync")
     must(B, "echo b >> ~/src/proj1/file3.txt && srcsync")
     must(HUB, "rm -r /src/photos")
-    must(A, "cd ~/src && rm -r lost1 lost2 && echo 'a, longer' >> proj1/file3.txt && echo 2 >> proj2/two.txt && cd proj1 && printf '*.log\\ndist/\\nnode_modules/\\n' > .gitignore "
+    must(A, "cd ~/src && rm -r lost1 lost2 && echo 'a, longer' >> proj1/file3.txt && echo 2 >> proj2/two.txt && mkdir proj2/data && truncate -s 150M proj2/data/dump.sql && cd proj1 && printf '*.log\\ndist\\n' > .srcsyncignore "
             "&& mkdir dist node_modules && touch dist/x node_modules/x debug.log other.log")
     code, out = sync(A)
     said = re.sub(r"\d+(\.\d)? s\b", "N s", out)
@@ -350,7 +355,48 @@ def what_it_says():
     check("with --mine-wins: what only the remote has, then the question on its own", ONLY_THERE in out and "\n\ngo ahead? [y/N]" in out, out)
     with open(os.path.join(TOP, "README.md")) as f:
         examples = [block for block in re.split(r"^```.*\n", f.read(), flags=re.MULTILINE)[1::2] if "on the remote" in block]
-    check("the README's examples are what it says", len(examples) == 2 and all(e.strip() in EVERYTHING for e in examples), examples)
+    check("the README's examples are what it says", len(examples) == 3 and all(e.strip() in EVERYTHING for e in examples), examples)
+
+
+@scenario
+def large_and_new():
+    """What is big and new is named before it is copied: the folder somebody knows, and only once."""
+    baseline()
+
+    def named(out):
+        """-> the lines under a heading about what is large"""
+        return [re.sub(r"(\.git .*) \d+ files", r"\1", " ".join(line.split())) for part in re.findall(r"^large, .*\n((?:  .*\n)+)", out, re.MULTILINE) for line in part.splitlines()]
+    must(A, "cd ~/src && mkdir -p proj1/db/store/x/y/z proj1/parts/a proj1/node_modules 'new one' && git init -q 'new one' && truncate -s 101M proj1/db/store/x/y/z/blob proj1/node_modules/big 'new one/.git/objects/pack/p' "
+            "&& truncate -s 60M proj1/parts/a/1 proj1/parts/a/2 && truncate -s 99M proj1/almost && truncate -s 101M proj1/skipped && echo skipped > proj1/.srcsyncignore")
+    code, out = sync(A, "-n")
+    want = ["proj1/parts/a 120 MiB 2 files", "new one/.git 101 MiB", "proj1/db/store/x 101 MiB"]
+    check("new folders and files from 100 MiB on, at most three names deep, without what is ignored", code == 0 and named(out) == want, f"{named(out)}\n{out}")
+    check("with the line that leaves the largest out", "\n\n  to leave it out: a line /parts/a in proj1/.srcsyncignore\n" in out, out)
+    must(A, "echo /parts/a >> ~/src/proj1/.srcsyncignore")
+    code, out = sync(A, "-n")
+    check("that line does it", code == 0 and named(out) == want[1:], out)
+    code, out = sync(A)
+    check("a script isn't stopped by it", code == 0 and named(out) == want[1:] and sh(HUB, "test -e /src/proj1/db/store/x/y/z/blob && ! test -e /src/proj1/parts/a/1")[0] == 0, out)
+    must(A, "echo more >> ~/src/proj1/db/store/x/y/z/blob && rm ~/src/proj1/almost")
+    code, out = sync(A, "-v")
+    check("a large file that changed and a deleted one aren't new", code == 0 and not named(out) and "proj1/db/store/x/y/z/blob" in out, out)
+
+    must(HUB, "cd /src && mkdir -p theirs/a/data theirs/node_modules && truncate -s 130M theirs/a/data/d.bin theirs/node_modules/big theirs/left.iso && echo '*.iso' > .srcsyncignore")
+    must(B, "echo '*.iso' > ~/src/.srcsyncignore && echo theirs >> ~/.config/srcsync/projects")
+    code, out = sync(B, "-n")
+    check("what comes from the remote too, without what a rule holds back there", "\nlarge, and new here\n  theirs/a/data/d.bin    130 MiB\n" in out and "left.iso" not in out and "node_modules" not in out, f"{code}\n{out}")
+    check("and what a brought in the meantime", "proj1/db/store/x 101 MiB" in named(out), out)
+    sync(B)
+    must(B, "rm -r ~/src/proj1 && srcsync track proj1")
+    code, out = sync(B, "-n")
+    check("a project that is brought back is new again", named(out) == ["proj1/db/store/x 101 MiB"], f"{code}\n{out}")
+
+    must(HUB, "rm -r /src/theirs /src/.srcsyncignore")
+    must(A, "cd ~/src && rm -r proj1/db && mkdir many && for i in $(seq 12); do mkdir -p many/$i && truncate -s 100M many/$i/f; done")
+    code, out = sync(A, "-n")
+    check("ten of them, and how many more", len(named(out)) == 11 and "\n  and 2 more: add -v to see them all\n" in out, out)
+    code, out = sync(A, "-n -v")
+    check("all of them with -v", len(named(out)) == 12, out)
 
 
 @scenario

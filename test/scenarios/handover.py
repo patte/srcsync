@@ -3,7 +3,7 @@ import difflib
 import re
 import shlex
 
-from rig import HUB, STATE, A, B, baseline, check, differ, fresh, git_state, look, must, settle, sh, staged, sync, tree
+from rig import HUB, STATE, A, B, baseline, check, differ, follow_gitignore, fresh, git_state, look, must, settle, sh, staged, sync, tree
 from scenarios import scenario
 
 EVERYTHING = r"""set -e
@@ -13,7 +13,7 @@ mkdir bigstuff && head -c 2000 /dev/urandom > bigstuff/blob.bin
 echo loose > loose.txt
 
 mkdir proj1 && cd proj1 && git init -q
-printf 'node_modules/\ntarget/\n/docker-dev/data/\n*.log\nlocal/\n.env\n.env.*\n' > .gitignore
+printf 'node_modules/\ntarget/\n/docker-dev/data/\n*.log\nlocal/\n.env\n.env.*\n' > .gitignore && echo /docker-dev/data > .srcsyncignore
 for i in 1 2 3; do echo "line $i" >> README.md; echo "content $i" > file$i.txt; git add -A; git commit -q -m "main $i"; done
 printf '#!/bin/sh\necho hi\n' > run.sh && chmod +x run.sh
 ln -s README.md link-to-readme
@@ -28,8 +28,8 @@ echo untracked > untracked.txt && mkdir -p untracked-dir/empty-dir && echo u > u
 # belongs to this machine
 mkdir -p node_modules/pkg target/debug docker-dev/data/db packages/web/node_modules/p
 echo x > node_modules/pkg/index.js && echo x > target/debug/bin && echo x > docker-dev/data/db/file.bin && echo x > packages/web/node_modules/p/i.js
-echo noise > debug.log && echo noise > sub/deep/trace.log && echo noise > untracked-dir/deep.log
 # git ignores these, they travel
+echo noise > debug.log && echo noise > sub/deep/trace.log && echo noise > untracked-dir/deep.log
 mkdir -p local/node_modules packages/web/local
 echo notes > local/notes.md && echo secret > local/secret.txt && chmod 600 local/secret.txt && echo s > local/scratch.log
 echo x > local/node_modules/x.js
@@ -45,13 +45,13 @@ echo n > notes.txt && echo i > big.iso && echo i > sub/other.iso && echo t > scr
 echo x > node_modules/x.js && echo f > sub/deeper/file.txt && echo b > sub/bigstuff/inner.txt
 
 mkdir ~/src/proj3 && cd ~/src/proj3 && git init -q
-printf 'dist/\nbuild/\n' > .gitignore && echo '!dist' > .srcsyncignore && echo s > src.txt && git add -A && git commit -q -m three
+printf 'dist/\nbuild/\n' > .gitignore && echo build > .srcsyncignore && echo s > src.txt && git add -A && git commit -q -m three
 mkdir dist build && echo bundle > dist/bundle.js && echo o > build/out.o
 echo '*' > ~/.config/srcsync/projects
 """
 
 
-ON_HUB = [".srcsyncignore", "loose.txt", "plain", "plain/.srcsyncignore", "plain/notes.txt", "plain/skipme", "plain/skipme/b.txt", "plain/sub", "plain/sub/deeper", "plain/sub/deeper/file.txt", "plain/sub/scratch", "plain/sub/scratch/keep.txt", "proj1", "proj1/.env", "proj1/.env.local", "proj1/.git", "proj1/.gitignore", "proj1/README.md", "proj1/docker-dev", "proj1/docker-dev/compose.yml", "proj1/file1.txt", "proj1/file2.txt", "proj1/file3.txt", "proj1/link-to-readme", "proj1/local", "proj1/local/notes.md", "proj1/local/scratch.log", "proj1/local/secret.txt", "proj1/packages", "proj1/packages/package.json", "proj1/packages/web", "proj1/packages/web/.env.production", "proj1/packages/web/local", "proj1/packages/web/local/todo.md", "proj1/run.sh", "proj1/staged-new.txt", "proj1/sub", "proj1/sub/deep", "proj1/sub/deep/data.txt", "proj1/untracked-dir", "proj1/untracked-dir/empty-dir", "proj1/untracked-dir/u.txt", "proj1/untracked.txt", "proj2", "proj2/.git", "proj2/two.txt", "proj3", "proj3/.git", "proj3/.gitignore", "proj3/.srcsyncignore", "proj3/dist", "proj3/dist/bundle.js", "proj3/src.txt"]
+ON_HUB = [".srcsyncignore", "loose.txt", "plain", "plain/.srcsyncignore", "plain/notes.txt", "plain/skipme", "plain/skipme/b.txt", "plain/sub", "plain/sub/deeper", "plain/sub/deeper/file.txt", "plain/sub/scratch", "plain/sub/scratch/keep.txt", "proj1", "proj1/.env", "proj1/.env.local", "proj1/.git", "proj1/.gitignore", "proj1/.srcsyncignore", "proj1/README.md", "proj1/debug.log", "proj1/docker-dev", "proj1/docker-dev/compose.yml", "proj1/file1.txt", "proj1/file2.txt", "proj1/file3.txt", "proj1/link-to-readme", "proj1/local", "proj1/local/notes.md", "proj1/local/scratch.log", "proj1/local/secret.txt", "proj1/packages", "proj1/packages/package.json", "proj1/packages/web", "proj1/packages/web/.env.production", "proj1/packages/web/local", "proj1/packages/web/local/todo.md", "proj1/run.sh", "proj1/staged-new.txt", "proj1/sub", "proj1/sub/deep", "proj1/sub/deep/data.txt", "proj1/sub/deep/trace.log", "proj1/untracked-dir", "proj1/untracked-dir/deep.log", "proj1/untracked-dir/empty-dir", "proj1/untracked-dir/u.txt", "proj1/untracked.txt", "proj2", "proj2/.git", "proj2/two.txt", "proj3", "proj3/.git", "proj3/.gitignore", "proj3/.srcsyncignore", "proj3/dist", "proj3/dist/bundle.js", "proj3/src.txt"]
 
 
 GIT_DIRS = ("proj1/.git", "proj2/.git", "proj3/.git")
@@ -76,9 +76,9 @@ def first_and_second_sync():
 
     code, out = sh(A, "srcsync ignores")
     lines = [line.split("\t")[0] for line in out.split("\n")]
-    check("`srcsync ignores` lists what git ignores, without what is kept",
-          code == 0 and {"proj1/debug.log", "proj1/docker-dev/data", "proj3/build", "plain/big.iso", "plain/scratch", "plain/sub/skipme"} <= set(lines)
-          and not {"proj1/local", "proj1/.env", "proj3/dist", "plain/sub/scratch"} & set(lines), out)
+    check("`srcsync ignores` lists what the ignore files name, not what git ignores",
+          code == 0 and {"proj1/docker-dev/data", "proj3/build", "plain/big.iso", "plain/scratch", "plain/sub/skipme"} <= set(lines)
+          and not {"proj1/debug.log", "proj1/local", "proj1/.env", "proj3/dist", "plain/sub/scratch"} & set(lines), out)
 
     code, out = sh(B, "srcsync track proj1")
     check("b: `srcsync track proj1`", code == 0 and must(B, "cat ~/.config/srcsync/projects").split() == ["proj1"], out)
@@ -145,8 +145,9 @@ NAMES_ON_HUB = [".git", ".gitignore", ".srcsyncignore", "a*b", "a*b/file.txt", "
 
 @scenario
 def awkward_names():
-    """Spaces, brackets, globs, arrows and umlauts are taken literally."""
+    """Spaces, brackets, globs, arrows and umlauts are taken literally, also in what git says it ignores."""
     baseline()
+    follow_gitignore(A, B)
     q = shlex.quote(ODD)
     must(A, NAMES)
     code, out = sync(A)
@@ -237,10 +238,15 @@ def worktree_elsewhere():
     """A git worktree points at its repo by absolute path. On a machine with another root (a Mac's /Users/x/src next to
     a VM's /home/x/src) git fails there, and what it ignores is unknown."""
     baseline()
+    follow_gitignore(B)
     must(A, "cd ~/src/proj1 && git worktree add -q .wt/feature -b feature && srcsync")
     must(B, f"rm -rf ~/src {STATE} && mkdir ~/code && sed -i 's|^root = .*|root = ~/code|' ~/.config/srcsync/config && srcsync")
     must(A, "echo 'from a' >> ~/src/proj1/file1.txt && srcsync")
     code, out = sync(B)
+    must(B, "sed -i '/^gitignore/d' ~/.config/srcsync/config")
+    must(A, "echo 'from a' >> ~/src/proj1/file2.txt && srcsync")
+    code2, out2 = sync(B)
     must(B, "rm -rf ~/code && mkdir -p ~/src && sed -i 's|^root = .*|root = ~/src|' ~/.config/srcsync/config")
     check("a worktree whose repo path doesn't exist here is synced as a plain folder, and the run goes on",
           code in (0, 1) and "whose repo git can't find here\n  proj1/.wt/feature\n" in out and "from remote" in out, out)
+    check("without following .gitignore nobody asks git there", code2 in (0, 1) and "git can't" not in out2 and "from remote" in out2, out2)

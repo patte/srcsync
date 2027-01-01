@@ -19,12 +19,12 @@
                               after a conflict: one side wins for what both changed in PROJECT
   srcsync why PATH...         is this path synced or ignored, and which rule says so
   srcsync ignores             everything that is ignored here, with the rule that says so
-  srcsync defaults            the built-in lists of what is never and what is always synced
+  srcsync defaults            the built-in list of what is never synced, and the settings for following .gitignore
 
 Exit code: 0 all in sync, 1 something was left alone and is named, 2 single files failed, 3 or more
 the run didn't finish.
 
-Config in ~/.config/srcsync: `config` (root, remote; never and always, see `srcsync defaults`) and
+Config in ~/.config/srcsync: `config` (root, remote, and what `srcsync defaults` prints) and
 `projects` (one per line; * for all of them, and !NAME for all but that one).
 What is synced, and why the rest of this exists: README.md.
 """
@@ -51,24 +51,27 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-# Never synced, whatever git says: these belong to one machine. `never` in the config replaces the list.
+# Never synced: these belong to one machine. `never` in the config replaces the list.
 NEVER = [
     "node_modules", ".pnpm-store", ".venv", "venv", "target", "__pycache__", ".pytest_cache",
     ".mypy_cache", ".ruff_cache", ".cache", ".next", ".svelte-kit", ".turbo", ".parcel-cache",
-    ".terraform", ".gradle", ".tox", ".DS_Store",
+    ".terraform", ".gradle", ".tox", ".ansible", ".astro", ".playwright-mcp", "playwright-report", "test-results",
+    "*.tsbuildinfo", "erl_crash.dump", "*.aux", "*.fls", "*.fdb_latexmk", "*.synctex.gz", ".DS_Store",
 ]
-# Synced although git ignores it: name/ is a folder of that name, name a file, a/b the end of a path.
-# `always` in the config replaces the list.
+# With gitignore = yes, what git ignores isn't synced either, except for these: name/ is a folder of that name, name a
+# file, a/b the end of a path. `always` in the config replaces the list.
 ALWAYS = ["local/", ".env", ".env.*", "*.tfstate*", ".claude/settings.local.json"]
 IGNORE_FILE = ".srcsyncignore"
+LARGE = 100 << 20  # a new file or folder from this size on is pointed out before it is copied
 CONFIG = os.environ.get("SRCSYNC_CONFIG") or os.path.expanduser("~/.config/srcsync")
 STATE = os.environ.get("SRCSYNC_STATE") or os.path.expanduser("~/.local/state/srcsync")
 
 
 def defaults():
-    """The two lists as they go, commented out, into a new config."""
-    say("# never synced, whatever git says (names, at any depth):\n#never = " + " ".join(NEVER))
-    say("# synced although git ignores it (name/ is a folder, name a file, a/b the end of a path):\n#always = " + " ".join(ALWAYS))
+    """The settings as they go, commented out, into a new config."""
+    say("# never synced (names, at any depth):\n#never = " + " ".join(NEVER))
+    say("# don't sync what git ignores either ...\n#gitignore = yes")
+    say("# ... except for these (name/ is a folder, name a file, a/b the end of a path):\n#always = " + " ".join(ALWAYS))
     return 0
 
 
@@ -106,8 +109,7 @@ class Config:
         self.user, self.host, self.port, self.remote_path = m.groups()
         self.remote_path = self.remote_path.rstrip("/") or "/"
         self.ssh_options = shlex.split(values.get("ssh_options", ""))
-        # gitignore = no: everything is synced but the never-synced names and what a .srcsyncignore names.
-        self.gitignore = values.get("gitignore", "yes").lower() not in ("no", "off", "false")
+        self.gitignore = values.get("gitignore", "no").lower() in ("yes", "on", "true")
         self.never_names = values["never"].split() if "never" in values else NEVER
         self.always = values["always"].split() if "always" in values else ALWAYS
         self._never = python_regex("|".join(map(name_regex, self.never_names)) or "(?!)")
@@ -278,13 +280,22 @@ class Remote:
     def read(self, path):
         return self.run("cat -- " + shlex.quote(os.path.join(self.config.remote_path, path)), check=False)
 
+    def numbers(self, command, paths):
+        """-> [(path, number)], from a command that gets these paths and prints 'number path\\0'"""
+        r = subprocess.run(self._ssh("-o", "BatchMode=yes") + [f"cd {shlex.quote(self.config.remote_path)} && xargs -0r {command}"],
+                           input="\0".join("./" + p for p in paths).encode("utf-8", "surrogateescape"), stdout=subprocess.PIPE, check=False)
+        found = (entry.split(" ", 1) for entry in r.stdout.decode("utf-8", "surrogateescape").split("\0") if entry)
+        return [(path[2:], int(number)) for number, path in found]
+
     def times(self, paths):
         """-> {path: its modification time on the remote}"""
-        script = f"cd {shlex.quote(self.config.remote_path)} && xargs -0r stat --printf '%Y %n\\0' --"
-        r = subprocess.run(self._ssh("-o", "BatchMode=yes") + [script], input="\0".join(paths).encode("utf-8", "surrogateescape"),
-                           stdout=subprocess.PIPE, check=False)
-        found = (entry.split(" ", 1) for entry in r.stdout.decode("utf-8", "surrogateescape").split("\0") if entry)
-        return {path: int(when) for when, path in found}
+        return dict(self.numbers("stat --printf '%Y %n\\0' --", paths))
+
+    def sizes(self, paths):
+        """-> [(path, size)] of the files at and below these paths, without the folders that are never synced"""
+        never = " -o ".join("-name " + shlex.quote(n) for n in self.config.never_names) or "-false"
+        find = f"find \"$@\" \\( {never} \\) -prune -o ! -type d -printf '%s %p\\0'"
+        return self.numbers(f"sh -c {shlex.quote(find)} sh", paths)
 
     def describe(self, path):
         q = shlex.quote("./" + path)
@@ -331,7 +342,7 @@ def name_regex(glob):
     return out
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def python_regex(regex):
     return re.compile(regex.replace("[[", r"[\["), CASE)  # Python warns about a bare [ in a set
 
@@ -372,7 +383,7 @@ def always_synced(always, entry):
 
 
 def read_ignore_file(root, folder):
-    """-> (ignore patterns, keep patterns) of the .srcsyncignore in this folder. A line starting
+    """-> (ignore patterns, keep patterns) of the .srcsyncignore in this folder. With gitignore = yes, a line starting
     with ! keeps what git ignores."""
     ignore, keep = [], []
     try:
@@ -512,7 +523,7 @@ def ask_git(config, found, rel, keep):
     repo, skip = os.path.join(config.root, rel), []
     for entry in git_ignored(repo):
         path = os.path.join(rel, entry.rstrip("/"))
-        always, rule = always_synced(config.always, entry), which(keep, path)
+        always, rule = always_synced([*config.always, IGNORE_FILE], entry), which(keep, path)
         if always:
             found.kept[path] = f"{always} is always synced"
         elif rule:
@@ -545,6 +556,65 @@ def on_sides(config, remote, projects, scans=None):
     """-> (the projects that are here, those that are on the remote)"""
     scans, there = scans or scan_all(config, projects), remote.contents(projects)
     return tuple({p for p in projects if holds(config, scans[p], p, names(p))} for names in (config.contents, there.get))
+
+
+def sizes_here(config, found, paths):
+    """-> [(path, size)] of the files at and below these paths that are synced"""
+    files = []
+    def add(path):
+        with contextlib.suppress(OSError):  # it may be gone meanwhile
+            files.append((path, os.lstat(os.path.join(config.root, path)).st_size))
+    for top in paths:
+        full = os.path.join(config.root, top)
+        if os.path.islink(full) or not os.path.isdir(full):
+            add(top)
+            continue
+        for dirpath, dirnames, filenames in os.walk(full):
+            rel = os.path.relpath(dirpath, config.root)
+            if ".git" not in rel.split("/"):
+                dirnames[:], filenames = ([n for n in names if not config.never(n) and os.path.join(rel, n) not in found.ignored]
+                                          for names in (dirnames, filenames))
+            for name in filenames:
+                add(os.path.join(rel, name))
+    return files
+
+
+def sizes_there(remote, found, paths):
+    """The same for the remote. What a rule holds back there isn't known from the scan: each path is held against the rules."""
+    rules = python_regex("|".join(rule.regex for rule in found.rules) or "(?!)")
+
+    @functools.cache
+    def held_back(path):
+        return bool(path) and (path in found.ignored or rules.fullmatch(path) is not None or held_back(os.path.dirname(path)))
+    return [(path, size) for path, size in remote.sizes(paths) if "/.git/" in path or not held_back(path)]
+
+
+def large(files, repos):
+    """-> [(path, size, number of files)], the largest first: the innermost folders and files that reach LARGE, each without
+    what is listed by itself. At most three names below the repo, so that it is a folder somebody knows, and a .git is one
+    thing. A folder that holds repos isn't: what they add up to says nothing."""
+    repos = {*repos, *(path.split("/.git/")[0] for path, _ in files if "/.git/" in path)}
+    holders = {repo[:i] for repo in repos for i, c in enumerate(repo) if c == "/"}
+
+    @functools.cache
+    def depth(folder):
+        return folder.count("/") + 4 if folder in repos or "/" not in folder else depth(os.path.dirname(folder))
+    sums, found = {}, []
+    for path, size in files:
+        names = path.split("/")
+        end = names.index(".git") + 1 if ".git" in names else depth(os.path.dirname(path))
+        for n in range(1, min(end, len(names)) + 1):
+            have = sums.setdefault("/".join(names[:n]), [0, 0])
+            have[0] += size
+            have[1] += 1
+    for path in sorted(sums.keys() - holders, key=lambda p: p.count("/"), reverse=True):
+        size, count = sums[path]
+        if size >= LARGE:
+            found.append((path, size, count))
+            while path := os.path.dirname(path):
+                sums[path][0] -= size
+                sums[path][1] -= count
+    return sorted(found, key=lambda f: (-f[1], f[0]))
 
 
 def merged(scans):
@@ -671,6 +741,7 @@ class Plan:
     from_remote: list = field(default_factory=list)
     conflicts: list = field(default_factory=list)
     deletes: set = field(default_factory=set)
+    created: set = field(default_factory=set)  # what the other side doesn't have yet
     replaces: list = field(default_factory=list)  # forced over another version on the remote
     emptied: list = field(default_factory=list)  # projects one side has nothing of
     problems: list = field(default_factory=list)
@@ -721,7 +792,10 @@ class Plan:
         source, target = (left, right) if outgoing else (right, left)
         if source == "deleted" or (not source and target not in ("changed", "chgd lnk", "props", "deleted")):
             self.deletes.add(path)
-        elif "=" in arrow and outgoing and target not in ("", "deleted"):
+            return
+        if source.startswith("new ") or target == "deleted":
+            self.created.add(path)
+        if "=" in arrow and outgoing and target not in ("", "deleted"):
             self.replaces.append(path)
 
 
@@ -893,6 +967,28 @@ def show_plan(plan, paths, settled, newer, verbose):
                 first_lines([f"{p}   (here {here}, remote {there})" for p, (here, there) in sorted(newer.items())], 15, ": add -v to list every file"))
     wins = {"theirs": "only looked at here, the remote's is taken", "mine": "only looked at on the other machine, this one's is taken"}
     section("git's index changed on both sides", [f"{path.split('/.git/')[0]}   {wins[winner]}" for path, winner in sorted(settled.items())])
+
+
+def human(size):
+    return f"{size / (1 << 20):.0f} MiB" if size < 1 << 30 else f"{size / (1 << 30):.1f} GiB"
+
+
+def show_large(config, remote, plan, picked, verbose):
+    """What is big and new, before it is copied: a data folder that nobody thought of."""
+    def show(title, files):
+        found = large(files, picked.found.repos)
+        width = max((len(path) for path, _, _ in found), default=0)
+        lines = [f"{path:<{width}}  {human(size):>9}" + (f"   {count} files" if count > 1 else "") for path, size, count in found]
+        section(title, lines if verbose else first_lines(lines, 10, ": add -v to see them all"))
+        return [path for path, _, _ in found if os.path.basename(path) != ".git"]
+
+    going = show("large, and new on the remote", sizes_here(config, picked.found, [p for p in plan.to_remote if p in plan.created]))
+    if going:
+        folder = max((f for f in [*picked.found.repos, *picked.paths] if going[0].startswith(f + "/")), key=len, default="")
+        pattern = re.sub(r"([*?[])", r"[\1]", os.path.relpath(going[0], folder or "."))
+        say(f"\n  to leave it out: a line /{pattern} in {os.path.join(folder, IGNORE_FILE)}")
+    if coming := [p for p in plan.from_remote if p in plan.created]:
+        show("large, and new here", sizes_there(remote, picked.found, coming))
 
 
 def show_conflicts(conflicts, paths):
@@ -1073,6 +1169,7 @@ def sync(options, only=None):
 
     def review(plan):
         show_plan(plan, picked.paths, settled, newer_on_remote(config, remote, plan.replaces) if plan.replaces else {}, options.verbose)
+        show_large(config, remote, plan, picked, options.verbose)
         show_new_rules(met, met if seen is None else seen)
         show_left_out(config, picked)
         if plan.conflicts:
@@ -1254,7 +1351,7 @@ def why(names):
                 continue
             if not config.gitignore and subprocess.run(["git", "-C", os.path.dirname(full), "check-ignore", "-q", full],
                                                        capture_output=True, check=False).returncode == 0:
-                reason = "this machine doesn't follow .gitignore"
+                reason = "srcsync doesn't follow .gitignore"
             say(f"synced   {rel}" + (f"  (git ignores it, but {reason})" if reason else ""))
             below = sorted(p for p in found.ignored if p.startswith(rel + "/"))
             for p in below[:15]:

@@ -28,9 +28,9 @@ done in 6 s: 9 transferred, 0 skipped, 0 failed
 ```
 
 - **Everything needed to continue comes along**: `.git` with its branch, index and stashes,
-  uncommitted changes, files git doesn't know yet.
-- **What belongs to one machine is ignored**: `node_modules`, build output, caches, and whatever git
-  ignores, except a short list that is always synced, such as `local/` and `.env`.
+  uncommitted changes, files git doesn't know yet, and those it ignores, such as `.env`.
+- **What belongs to one machine is ignored**: `node_modules`, `target`, caches and the like by a built-in
+  list, anything else by a line in a `.srcsyncignore`.
 - **It runs when you run it.** It shows what it will do, asks, and does it. No daemon.
 - **A file changed on two machines is left alone and shown**, never settled silently.
 - **Each machine picks its projects.** One may sync everything, another two or three.
@@ -55,6 +55,14 @@ git clone https://github.com/patte/srcsync ~/src/srcsync
 the command and writes `~/.config/srcsync/config`. It changes nothing that is already in place.
 `--root DIR` syncs another folder than `~/src`, `--copy` copies the command instead of linking it,
 `--git-settings` also sets the [git settings](#git-and-its-index) below.
+
+Ignore files for `srcsync` lie in the projects. So that git doesn't list them as new in every repo:
+
+```sh
+mkdir -p ~/.config/git && echo .srcsyncignore >> ~/.config/git/ignore
+```
+
+To commit one in a repo of your own, `git add -f` it.
 
 Then choose what this machine tracks:
 
@@ -81,7 +89,7 @@ but that one.
 | `srcsync keep PROJECT mine\|theirs` | After a conflict: one side wins for what both changed. |
 | `srcsync why PATH` | Is this path synced or ignored, and which rule says so. |
 | `srcsync ignores` | Everything that is ignored here, with its rule. |
-| `srcsync defaults` | The built-in lists of what is never and what is always synced. |
+| `srcsync defaults` | The built-in list of what is never synced, and the settings for [following `.gitignore`](#following-gitignore). |
 
 A plain `srcsync` takes these, also combined (`-vn`):
 
@@ -102,29 +110,24 @@ project, or you said no; `2` single files failed, the rest is synced; `3` or mor
 
 ## What is synced
 
-1. **Never synced, anywhere**: `node_modules`, `.venv`, `target`, `__pycache__`, caches and the like.
-2. **In a git repo, what git ignores is ignored**, except what is always synced: folders named
-   `local`, files named `.env`, `.env.*` or `*.tfstate*`, and `.claude/settings.local.json`.
-3. **Everything else is synced**, `.git` included.
+1. **Never synced, anywhere**: `node_modules`, `.venv`, `target`, `__pycache__`, caches, test reports and the
+   like. `srcsync defaults` prints the list; `never = …` in `~/.config/srcsync/config` replaces it.
+2. **What a `.srcsyncignore` names** isn't synced either.
+3. **Everything else is synced**: `.git`, and also what git ignores. A `.env`, notes or a local database aren't
+   in git for good reasons, but you need them to continue.
 
-**`.env` files and Terraform state usually hold secrets, and they are synced by default.** They go
-to the hub and to every machine that tracks the project.
+**`.env` files, Terraform state and other secrets that git ignores are synced.** They go to the hub and to
+every machine that tracks the project.
 
-Both lists are settings in `~/.config/srcsync/config`; `srcsync defaults` prints them:
-
-```
-never = node_modules .venv target …
-always = local/ .env .env.* *.tfstate* .claude/settings.local.json
-gitignore = no      # don't follow .gitignore at all: only `never` and the ignore files count
-```
+Build output such as `dist` and `build`, and a database's data folder, need a line in a `.srcsyncignore`: in
+another project a folder of that name is source, so they aren't on the list.
 
 Where a rule belongs depends on what it is about:
 
 | | |
 |---|---|
 | This machine doesn't want a project | `srcsync untrack PROJECT`, which writes `projects` |
-| No machine should sync something | a `.srcsyncignore` |
-| It belongs to one machine and git ignores it anyway | nothing to do |
+| No machine should sync something | a `.srcsyncignore` in the project, or in the synced folder itself for all projects |
 
 A `.srcsyncignore` can sit in any folder, holds for the tree below it and is synced itself:
 
@@ -132,7 +135,6 @@ A `.srcsyncignore` can sit in any folder, holds for the tree below it and is syn
 scratch             # a name, at any depth below this folder
 /videos/raw         # a path from this folder
 *.iso
-!dist               # sync this although git ignores it
 ```
 
 A rule holds on both sides: a file that only the remote has and a rule names is neither deleted
@@ -144,12 +146,35 @@ To see what the rules do:
 ```
 $ srcsync why scratch proj1/local proj1/docker/data
 ignored  scratch  (.srcsyncignore: scratch)
-synced   proj1/local  (git ignores it, but local/ is always synced)
-ignored  proj1/docker/data  (proj1/.gitignore: docker/data)
+synced   proj1/local  (git ignores it, but srcsync doesn't follow .gitignore)
+ignored  proj1/docker/data  (proj1/.srcsyncignore: /docker/data)
 ```
 
 The first time a rule holds something back, a run shows it under "newly ignored", so that you notice when
-something is missing on the other machine.
+something is missing on the other machine. The other way round, a run names new files and folders from 100 MiB on before
+it copies them:
+
+```
+large, and new on the remote
+  proj2/data/dump.sql    150 MiB
+
+  to leave it out: a line /data/dump.sql in proj2/.srcsyncignore
+```
+
+### Following .gitignore
+
+Two lines in `~/.config/srcsync/config` leave out what git ignores as well, except what `always` names:
+
+```
+gitignore = yes
+always = local/ .env .env.* *.tfstate* .claude/settings.local.json      # the default
+```
+
+Build output and data folders then need no line of their own, but a file that git ignores and you need is missing
+on the other machine. A line such as `!notes.md` in a `.srcsyncignore` syncs it all the same.
+
+Set it on every machine or on none: one that follows `.gitignore` doesn't send back what it changes in files git
+ignores. It knows them from its own repos, so what git ignores only on the remote is still copied here.
 
 ## When both machines changed something
 
@@ -226,9 +251,7 @@ export GIT_OPTIONAL_LOCKS=0
   one; a repo that is being rebased during a run arrives half-way.
 - **A git worktree or submodule** names its repo by absolute path. Where the synced folder has
   another path (`/Users/you/src` and `/home/you/src`), git can't read it; it is then synced as a plain
-  folder, with a note. git 2.48 can write such links relative (`worktree.useRelativePaths`).
-- **What git ignores only on the remote** is not known here: the list comes from the repos on this
-  machine.
+  folder. git 2.48 can write such links relative (`worktree.useRelativePaths`).
 - **Unison's fast check** goes by size and time: a file rewritten in place at the same size within a
   second of the version it knows is missed until it changes again.
 - **All machines log in to the hub as one user.** Each can read the whole synced folder and the

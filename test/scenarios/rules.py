@@ -1,7 +1,7 @@
 """What is ignored, and how srcsync explains it."""
 import re
 
-from rig import HUB, A, B, baseline, check, differ, fresh, must, sh, sync
+from rig import HUB, A, B, baseline, check, differ, follow_gitignore, fresh, must, sh, sync
 from scenarios import scenario
 
 KEEP = r"""set -e
@@ -21,16 +21,39 @@ def hub_files(folder):
     return must(HUB, f"cd /src && find {folder} -name .git -prune -o -type f -print | LC_ALL=C sort").split()
 
 
-def keep_repo():
+def keep_repo(follow=False):
     fresh()
+    if follow:
+        follow_gitignore(A)
     must(A, KEEP)
     return sync(A)
 
 
 @scenario
-def explained():
-    """`why`, `ignores` and the rules a run names for the first time."""
+def what_git_ignores_travels():
+    """Only the never-synced names and the ignore files hold something back."""
     code, out = keep_repo()
+    want = sorted("keep/" + f for f in (".gitignore", "local/n.md", ".env", "tf/terraform.tfstate", "tf/terraform.tfstate.backup", ".claude/settings.local.json",
+                                       "src/x.txt", "data/d.bin", "run.log", "notes.md"))
+    check("what git ignores arrives, node_modules doesn't", code == 0 and hub_files("keep") == want, out + str(hub_files("keep")))
+    code, out = sh(A, "cd ~/src/keep && srcsync why data src/x.txt node_modules; srcsync ignores")
+    check("why says so", "synced   keep/data  (git ignores it, but srcsync doesn't follow .gitignore)\n" in out and "synced   keep/src/x.txt\n" in out
+          and "ignored  keep/node_modules  (node_modules is never synced)\n" in out and "\tkeep/.gitignore" not in out, out)
+    must(A, "cd ~/src/keep && mkdir -p out test-results && touch out/x test-results/x paper.aux paper.tex && printf 'out\\n*.log\\n' > .srcsyncignore && echo more >> run.log")
+    code, out = sync(A)
+    files = set(hub_files("keep"))
+    check("a .srcsyncignore holds back what it names, the built-in patterns too", code == 0 and {"keep/paper.tex", "keep/.srcsyncignore"} <= files
+          and not files & {"keep/out/x", "keep/test-results/x", "keep/paper.aux"} and "more" not in must(HUB, "cat /src/keep/run.log"), out + str(sorted(files)))
+    check("and is named once", "\nnewly ignored\n  keep/out\n  keep/run.log   (*.log)\n" in out and "newly ignored" not in sync(A)[1], out)
+    must(B, "srcsync track keep && srcsync && echo 'from b' >> ~/src/keep/notes.md && srcsync")
+    code, out = sync(A)
+    check("an edit to what git ignores comes back from b", code == 0 and "from b" in must(A, "cat ~/src/keep/notes.md"), out)
+
+
+@scenario
+def explained():
+    """gitignore = yes: `why`, `ignores` and the rules a run names for the first time."""
+    code, out = keep_repo(follow=True)
     check("first run exits 0 and lists no new rules", code == 0 and "newly ignored" not in out, out)
     want = sorted("keep/" + f for f in (".gitignore", "local/n.md", ".env", "tf/terraform.tfstate", "tf/terraform.tfstate.backup",
                                        ".claude/settings.local.json", "src/x.txt"))
@@ -65,22 +88,24 @@ def explained():
     code, out = sh(A, "srcsync why ~/src/keep/notes.md")
     check("why names that line", "synced   keep/notes.md  (git ignores it, but !notes.md in keep/.srcsyncignore)" in out, out)
 
-    must(A, "echo 'gitignore = no' >> ~/.config/srcsync/config")
+    must(A, "mkdir -p ~/.config/git && echo .srcsyncignore > ~/.config/git/ignore && echo '# changed' >> ~/src/keep/.srcsyncignore")
+    code, out = sync(A)
+    check("the ignore files are synced although git is told to ignore them", code == 0 and "# changed" in must(HUB, "cat /src/keep/.srcsyncignore")
+          and "synced   keep/.srcsyncignore  (git ignores it, but .srcsyncignore is always synced)" in must(A, "srcsync why ~/src/keep/.srcsyncignore"), out)
+
+    must(A, "sed -i '/^gitignore/d' ~/.config/srcsync/config")
     code, out = sync(A)
     files = hub_files("keep")
-    check("gitignore = no: everything is synced but the never-synced names",
+    check("without that line everything is synced but the never-synced names",
           code == 0 and {"keep/data/d.bin", "keep/run.log", "keep/cache2/z"} <= set(files) and not any("node_modules" in f for f in files), out + str(files))
-    code, out = sh(A, "cd ~/src/keep && srcsync why data node_modules")
-    check("why agrees with the switch", "synced   keep/data  (git ignores it, but this machine doesn't follow .gitignore)" in out and "ignored  keep/node_modules" in out, out)
-    must(A, "sed -i '/^gitignore/d' ~/.config/srcsync/config")
 
 
 @scenario
 def lists_in_the_config():
     """`never` and `always` are settings: the built-in lists are only the default."""
-    keep_repo()
+    keep_repo(follow=True)
     code, out = sh(A, "srcsync defaults")
-    check("`srcsync defaults` prints both lists, commented out", code == 0 and "#never = node_modules " in out and "#always = local/ .env " in out, out)
+    check("`srcsync defaults` prints both lists, commented out", code == 0 and "#never = node_modules " in out and "#always = local/ .env " in out and "\n#gitignore = yes\n" in out, out)
     must(A, "cd ~/src/keep && printf 'wanted/\\n*.keep\\n' >> .gitignore && mkdir wanted skipme1 && echo w > wanted/w.txt && echo k > x.keep "
             "&& echo s > skipme1/s.txt && echo 'changed' >> local/n.md && echo 'changed' >> .env "
             "&& printf 'never = node_modules skipme*\\nalways = wanted/ *.keep\\n' >> ~/.config/srcsync/config")
@@ -154,11 +179,16 @@ cd ~ && python3 /tmp/make.py && echo x > ~/.config/srcsync/projects""")
 def unreadable_repo():
     """One repo git can't read: what it ignores is unknown, so its project stays behind. The others don't."""
     baseline()
+    follow_gitignore(A)
     must(A, "mkdir -p ~/src/broken/.git && echo x > ~/src/broken/f.txt && echo edit >> ~/src/proj1/file1.txt")
     code, out = sync(A)
     check("it is left out with a note, the rest syncs, exit 1", code == 1 and re.search(r"^left out this time\n  broken   git can't read broken \(", out, re.MULTILINE)
           and "edit" in must(HUB, "cat /src/proj1/file1.txt") and sh(HUB, "test -e /src/broken")[0] != 0, out)
+    must(A, "sed -i '/^gitignore/d' ~/.config/srcsync/config")
+    code, out = sync(A, "-n")
+    check("without following .gitignore it doesn't matter", code == 0 and "git can't" not in out and re.search(r"^  broken +1$", out, re.MULTILINE), out)
     must(A, "rm -r ~/src/broken/.git")
+    follow_gitignore(A)
     code, out = sync(A)
     check("repaired: it syncs", code == 0 and not differ("broken", containers=(A, HUB)), out)
 
