@@ -381,10 +381,10 @@ def large_and_new():
     code, out = sync(A, "-v")
     check("a large file that changed and a deleted one aren't new", code == 0 and not named(out) and "proj1/db/store/x/y/z/blob" in out, out)
 
-    must(HUB, "cd /src && mkdir -p theirs/a/data theirs/node_modules && truncate -s 130M theirs/a/data/d.bin theirs/node_modules/big theirs/left.iso && echo '*.iso' > .srcsyncignore")
+    must(HUB, "cd /src && mkdir -p theirs/a/data theirs/node_modules theirs/project.inlang/cache && truncate -s 130M theirs/a/data/d.bin theirs/node_modules/big theirs/project.inlang/cache/big theirs/left.iso && echo '*.iso' > .srcsyncignore")
     must(B, "echo '*.iso' > ~/src/.srcsyncignore && echo theirs >> ~/.config/srcsync/projects")
     code, out = sync(B, "-n")
-    check("what comes from the remote too, without what a rule holds back there", "\nlarge, and new here\n  theirs/a/data/d.bin    130 MiB\n" in out and "left.iso" not in out and "node_modules" not in out, f"{code}\n{out}")
+    check("what comes from the remote too, without what a rule holds back there", "\nlarge, and new here\n  theirs/a/data/d.bin    130 MiB\n" in out and "left.iso" not in out and "node_modules" not in out and "inlang" not in out, f"{code}\n{out}")
     check("and what a brought in the meantime", "proj1/db/store/x 101 MiB" in named(out), out)
     sync(B)
     must(B, "rm -r ~/src/proj1 && srcsync track proj1")

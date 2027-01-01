@@ -111,7 +111,8 @@ project, or you said no; `2` single files failed, the rest is synced; `3` or mor
 ## What is synced
 
 1. **Never synced, anywhere**: `node_modules`, `.venv`, `target`, `__pycache__`, caches, test reports and the
-   like. `srcsync defaults` prints the list; `never = …` in `~/.config/srcsync/config` replaces it.
+   like. `srcsync defaults` prints the list; `never = …` in `~/.config/srcsync/config` replaces it. An
+   entry is a name at any depth, or the end of a path such as `project.inlang/cache`.
 2. **What a `.srcsyncignore` names** isn't synced either.
 3. **Everything else is synced**: `.git`, and also what git ignores. A `.env`, notes or a local database aren't
    in git for good reasons, but you need them to continue.

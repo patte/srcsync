@@ -51,12 +51,13 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-# Never synced: these belong to one machine. `never` in the config replaces the list.
+# Never synced: these belong to one machine. A name at any depth, or a/b for the end of a path. `never` in the config replaces the list.
 NEVER = [
     "node_modules", ".pnpm-store", ".venv", "venv", "target", "__pycache__", ".pytest_cache",
     ".mypy_cache", ".ruff_cache", ".cache", ".next", ".svelte-kit", ".turbo", ".parcel-cache",
     ".terraform", ".gradle", ".tox", ".ansible", ".astro", ".playwright-mcp", "playwright-report", "test-results",
-    "*.tsbuildinfo", "erl_crash.dump", "*.aux", "*.fls", "*.fdb_latexmk", "*.synctex.gz", ".DS_Store",
+    "*.tsbuildinfo", "erl_crash.dump", "*.aux", "*.fls", "*.fdb_latexmk", "*.synctex.gz", "project.inlang/cache",
+    ".DS_Store",
 ]
 # With gitignore = yes, what git ignores isn't synced either, except for these: name/ is a folder of that name, name a
 # file, a/b the end of a path. `always` in the config replaces the list.
@@ -69,7 +70,7 @@ STATE = os.environ.get("SRCSYNC_STATE") or os.path.expanduser("~/.local/state/sr
 
 def defaults():
     """The settings as they go, commented out, into a new config."""
-    say("# never synced (names, at any depth):\n#never = " + " ".join(NEVER))
+    say("# never synced (a name at any depth, a/b the end of a path):\n#never = " + " ".join(NEVER))
     say("# don't sync what git ignores either ...\n#gitignore = yes")
     say("# ... except for these (name/ is a folder, name a file, a/b the end of a path):\n#always = " + " ".join(ALWAYS))
     return 0
@@ -112,10 +113,19 @@ class Config:
         self.gitignore = values.get("gitignore", "no").lower() in ("yes", "on", "true")
         self.never_names = values["never"].split() if "never" in values else NEVER
         self.always = values["always"].split() if "always" in values else ALWAYS
-        self._never = python_regex("|".join(map(name_regex, self.never_names)) or "(?!)")
+        self._never = python_regex("(?:.*/)?(" + ("|".join(map(path_regex, self.never_names)) or "(?!)") + ")")
 
-    def never(self, name):
-        return self._never.fullmatch(name) is not None
+    def never(self, path):
+        """-> the end of this path that is on the list, or None"""
+        match = self._never.fullmatch(path)
+        return match and match.group(1)
+
+    def never_within(self, path):
+        """The same for this path and the folders above it. Inside .git only .DS_Store counts."""
+        parts = path.split("/")
+        inside = parts.index(".git") if ".git" in parts else len(parts)
+        ends = (self.never("/".join(parts[:n + 1])) for n in range(len(parts)) if n < inside or parts[n] == ".DS_Store")
+        return next(filter(None, ends), None)
 
     def project(self, name):
         """What a person typed -> the name of a project: its path below the root."""
@@ -293,7 +303,7 @@ class Remote:
 
     def sizes(self, paths):
         """-> [(path, size)] of the files at and below these paths, without the folders that are never synced"""
-        never = " -o ".join("-name " + shlex.quote(n) for n in self.config.never_names) or "-false"
+        never = " -o ".join("-path " + shlex.quote("*/" + n) if "/" in n else "-name " + shlex.quote(n) for n in self.config.never_names) or "-false"
         find = f"find \"$@\" \\( {never} \\) -prune -o ! -type d -printf '%s %p\\0'"
         return self.numbers(f"sh -c {shlex.quote(find)} sh", paths)
 
@@ -342,6 +352,10 @@ def name_regex(glob):
     return out
 
 
+def path_regex(glob):
+    return "/".join(map(name_regex, glob.split("/")))
+
+
 @functools.cache
 def python_regex(regex):
     return re.compile(regex.replace("[[", r"[\["), CASE)  # Python warns about a bare [ in a set
@@ -357,8 +371,8 @@ class Rule:
     @functools.cached_property
     def regex(self):
         below = escaped(self.folder) + "/" if self.folder else ""
-        names = [name_regex(n) for n in self.pattern.strip("/").split("/")]
-        return below + ("" if len(names) > 1 or self.pattern.startswith("/") else "(.*/)?") + "/".join(names)
+        path = self.pattern.strip("/")
+        return below + ("" if "/" in path or self.pattern.startswith("/") else "(.*/)?") + path_regex(path)
 
     @property
     def file(self):
@@ -376,8 +390,7 @@ def which(rules, rel):
 def always_synced(always, entry):
     """The entry of `always` that syncs this although git ignores it, or None. Git ends a folder's name with a slash."""
     for pattern in always:
-        names = "/".join(map(name_regex, pattern.rstrip("/").split("/")))
-        if python_regex("(.*/)?" + names + ("/.*" if pattern.endswith("/") else "")).fullmatch(entry):
+        if python_regex("(.*/)?" + path_regex(pattern.rstrip("/")) + ("/.*" if pattern.endswith("/") else "")).fullmatch(entry):
             return pattern
     return None
 
@@ -497,7 +510,7 @@ def scan(config, project):
         ignore, keep = ignore + i, keep + k
         found.rules.update(i)
         for name in dirnames + filenames:
-            rule = None if config.never(name) else which(ignore, os.path.join(rel, name))
+            rule = None if config.never(os.path.join(rel, name)) else which(ignore, os.path.join(rel, name))
             if rule:
                 found.ignored[os.path.join(rel, name)] = str(rule)
         if ".git" in dirnames:
@@ -512,7 +525,7 @@ def scan(config, project):
                     return found
                 found.plain.append(rel)  # it names its repo by a path this machine may not have
         dirnames[:] = [d for d in dirnames
-                       if d != ".git" and not config.never(d) and os.path.join(rel, d) not in found.ignored]
+                       if d != ".git" and not config.never(os.path.join(rel, d)) and os.path.join(rel, d) not in found.ignored]
         for d in dirnames:
             inherited[os.path.join(rel, d)] = (ignore, keep)
     return found
@@ -548,7 +561,7 @@ def holds(config, found, project, names):
     there, whatever is left behind: a Mac's .DS_Store, or what is ignored."""
     def syncs(name):
         path = f"{project}/{name}"
-        return not (config.never(name) or path in found.ignored or which(found.rules, path))
+        return not (config.never(path) or path in found.ignored or which(found.rules, path))
     return any(not name or syncs(name) for name in names)
 
 
@@ -572,7 +585,7 @@ def sizes_here(config, found, paths):
         for dirpath, dirnames, filenames in os.walk(full):
             rel = os.path.relpath(dirpath, config.root)
             if ".git" not in rel.split("/"):
-                dirnames[:], filenames = ([n for n in names if not config.never(n) and os.path.join(rel, n) not in found.ignored]
+                dirnames[:], filenames = ([n for n in names if not config.never(os.path.join(rel, n)) and os.path.join(rel, n) not in found.ignored]
                                           for names in (dirnames, filenames))
             for name in filenames:
                 add(os.path.join(rel, name))
@@ -713,7 +726,7 @@ def write_profile(config, remote, picked, mine_wins):
         # (The end: all but *MSG and *Store.)
         r"ignorenot = Regex (.*/)?\.git/.*([^Ge]|[^S]G|[^M]SG|[^r]e|[^o]re|[^t]ore|[^S]tore)",
     ]
-    lines += ["ignore = Regex (.*/)?" + name_regex(n) for n in config.never_names]
+    lines += ["ignore = Regex (.*/)?" + path_regex(n) for n in config.never_names]
     lines += ["ignore = Path " + unison_path(p) for p in sorted(picked.found.ignored)]
     lines += ["ignore = Regex " + rule.regex for rule in sorted(picked.found.rules, key=str)]
     lines += ["path = " + p for p in picked.paths]
@@ -1033,7 +1046,7 @@ def rules_met(config, ignored):
     """-> {rule: the first path it holds back}, without what is never synced anyway."""
     met = {}
     for path, rule in sorted(ignored.items()):
-        if not config.never(os.path.basename(path)):
+        if not config.never(path):
             met.setdefault(rule, path)
     return met
 
@@ -1229,7 +1242,7 @@ def track(names):
     stay, _ = read_ignore_file(config.root, "")
     for name in names:
         parts = name.split("/")
-        never = next((p for p in parts if config.never(p)), None)
+        never = config.never_within(name)
         rule = next(filter(None, (which(stay, "/".join(parts[:n + 1])) for n in range(len(parts)))), None)
         if never or rule:
             say(f"{name}: not tracked, {f'{never} is never synced' if never else f'it is ignored on every machine ({rule})'}")
@@ -1332,10 +1345,8 @@ def why(names):
             continue
         parts = rel.split("/")
         project = projects.covering(rel)
-        inside = parts.index(".git") if ".git" in parts else len(parts)
-        name = next((n for i, n in enumerate(parts) if config.never(n) and (i < inside or n == ".DS_Store")), None)
-        if name:
-            say(f"ignored  {rel}  ({name} is never synced)")
+        if never := config.never_within(rel):
+            say(f"ignored  {rel}  ({never} is never synced)")
         elif not os.path.lexists(full):
             say(f"{rel}: no such file here")
         elif project is None:

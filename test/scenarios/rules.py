@@ -44,6 +44,13 @@ def what_git_ignores_travels():
     files = set(hub_files("keep"))
     check("a .srcsyncignore holds back what it names, the built-in patterns too", code == 0 and {"keep/paper.tex", "keep/.srcsyncignore"} <= files
           and not files & {"keep/out/x", "keep/test-results/x", "keep/paper.aux"} and "more" not in must(HUB, "cat /src/keep/run.log"), out + str(sorted(files)))
+    must(A, "cd ~/src/keep && mkdir -p app/project.inlang/cache/plugins app/cache cache && touch app/project.inlang/settings.json app/project.inlang/cache/plugins/x app/cache/x cache/x")
+    code, out2 = sync(A)
+    files = {f for f in hub_files("keep") if "cache" in f or "inlang" in f}
+    check("the end of a path on the built-in list: that folder stays, others of its name travel",
+          code == 0 and files == {"keep/app/project.inlang/settings.json", "keep/app/cache/x", "keep/cache/x"}, out2 + str(files))
+    code, out2 = sh(A, "cd ~/src/keep && srcsync why app/project.inlang/cache app/project.inlang/cache/plugins/x app/cache")
+    check("why says so", out2.count("(project.inlang/cache is never synced)\n") == 2 and "synced   keep/app/cache\n" in out2, out2)
     check("and is named once", "\nnewly ignored\n  keep/out\n  keep/run.log   (*.log)\n" in out and "newly ignored" not in sync(A)[1], out)
     must(B, "srcsync track keep && srcsync && echo 'from b' >> ~/src/keep/notes.md && srcsync")
     code, out = sync(A)
@@ -108,7 +115,7 @@ def lists_in_the_config():
     check("`srcsync defaults` prints both lists, commented out", code == 0 and "#never = node_modules " in out and "#always = local/ .env " in out and "\n#gitignore = yes\n" in out, out)
     must(A, "cd ~/src/keep && printf 'wanted/\\n*.keep\\n' >> .gitignore && mkdir wanted skipme1 && echo w > wanted/w.txt && echo k > x.keep "
             "&& echo s > skipme1/s.txt && echo 'changed' >> local/n.md && echo 'changed' >> .env "
-            "&& printf 'never = node_modules skipme*\\nalways = wanted/ *.keep\\n' >> ~/.config/srcsync/config")
+            "&& printf 'never = node_modules skipme* gen/*.out\\nalways = wanted/ *.keep\\n' >> ~/.config/srcsync/config")
     code, out = sync(A)
     files = set(hub_files("keep"))
     check("`always` replaces the list: the new entries are synced",
@@ -116,6 +123,9 @@ def lists_in_the_config():
     check("what was on the old list is now ignored like anything git ignores",
           "changed" not in must(HUB, "cat /src/keep/local/n.md /src/keep/.env"), must(HUB, "cat /src/keep/local/n.md /src/keep/.env"))
     check("`never` replaces the list, and takes patterns", not any(f.startswith("keep/skipme1") for f in files), sorted(files))
+    must(A, "mkdir -p ~/src/keep/src/gen ~/src/keep/src/other && touch ~/src/keep/src/gen/a.out ~/src/keep/src/gen/a.txt ~/src/keep/src/other/a.out")
+    code, out = sync(A)
+    check("also in the end of a path", code == 0 and {f for f in hub_files("keep/src") if "/a." in f} == {"keep/src/gen/a.txt", "keep/src/other/a.out"}, out)
     code, out = sh(A, "cd ~/src/keep && srcsync why wanted/w.txt local/n.md skipme1")
     check("why follows the settings", "synced   keep/wanted/w.txt  (git ignores it, but wanted/ is always synced)" in out
           and "ignored  keep/local" in out and "ignored  keep/skipme1  (skipme1 is never synced)" in out, out)
