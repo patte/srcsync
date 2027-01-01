@@ -30,12 +30,14 @@ What is synced, and why the rest of this exists: README.md.
 """
 import argparse
 import atexit
+import contextlib
 import fcntl
 import functools
 import json
 import os
 import pty
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -698,7 +700,7 @@ class Unison:
 
     def __init__(self, name, settle, review, may_be_empty, progress):
         self.name, self.settle, self.review, self.may_be_empty, self.progress = name, settle, review, may_be_empty, progress
-        self.plan, self.reviewed, self.showing_difference = Plan(), False, False
+        self.plan, self.reviewed, self.showing_difference, self.over, self.rest = Plan(), False, False, False, b""
         self.width = shutil.get_terminal_size().columns - 1
 
     def run(self):
@@ -709,27 +711,37 @@ class Unison:
                                    close_fds=True, start_new_session=True)
         os.close(slave)
         atexit.register(process.terminate)
-        rest, more = b"", True
-        while more:
-            try:
-                chunk = os.read(master, 65536)
-            except OSError:  # Linux reports the closed terminal as an error, macOS as end of file
-                chunk = b""
-            more = bool(chunk)
-            *parts, rest = re.split(rb"(\r?\n|\r(?=[^\n]))", rest + chunk + (b"" if more else b"\n"))
-            for text, end in zip(parts[::2], parts[1::2]):
-                self.hear(text.decode("utf-8", "surrogateescape"), passing=end == b"\r")
-            text = rest.decode("utf-8", "surrogateescape")
-            if QUESTION.search(text):
-                rest = b""
+        while self.listen(master):
+            if QUESTION.search(question := self.rest.decode("utf-8", "surrogateescape")):
+                self.rest = b""
                 self.show("")
-                os.write(master, self.answer(QUESTION.sub("", text).strip("\r")).encode())
+                if self.over:
+                    process.terminate()
+                    continue
+                reply = self.answer(QUESTION.sub("", question).strip("\r"))
+                # Unison repeats its question when ssh said something meanwhile. One question, one answer.
+                while select.select([master], [], [], 0)[0] and self.listen(master):
+                    pass
+                self.rest = b""
+                with contextlib.suppress(OSError):  # it may have ended meanwhile
+                    os.write(master, reply.encode())
         self.show("")
         os.close(master)
         self.plan.code = process.wait()
         if self.plan.finished and not self.reviewed:  # with nothing to transfer Unison has no last question
             self.review(self.plan)
         return self.plan
+
+    def listen(self, master):
+        """Hears the lines that are complete, and keeps the rest. -> is there more to come?"""
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:  # Linux reports the closed terminal as an error, macOS as end of file
+            chunk = b""
+        *parts, self.rest = re.split(rb"(\r?\n|\r(?=[^\n]))", self.rest + chunk + (b"" if chunk else b"\n"))
+        for text, end in zip(parts[::2], parts[1::2]):
+            self.hear(text.decode("utf-8", "surrogateescape"), passing=end == b"\r")
+        return bool(chunk)
 
     def show(self, text):
         """The one line that is overwritten again and again."""
@@ -754,7 +766,8 @@ class Unison:
         if "Press return" in question:
             return " "
         if "really want to proceed" in question:  # one side has nothing of some projects
-            return "y" if set(self.plan.emptied) <= set(self.may_be_empty) else "q"
+            self.over = not set(self.plan.emptied) <= set(self.may_be_empty)
+            return "q" if self.over else "y"
         if "Proceed with" in question:
             self.reviewed = True
             self.plan.declined = not self.review(self.plan)
@@ -763,6 +776,7 @@ class Unison:
             key = self.settle(m.group(4))
             self.showing_difference = key == "d"
             return key
+        self.over = True
         self.plan.problems.append("Unison asks something srcsync doesn't know: " + question.strip())
         return "q"
 

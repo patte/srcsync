@@ -30,6 +30,11 @@ from scenarios import scenario
 from scenarios.rules import hub_files, keep_repo
 
 
+def fake_unison(script):
+    """A Unison on A, found first in ~/fake, that says what the script says."""
+    must(A, f"rm -rf ~/fake && mkdir ~/fake && cat > ~/fake/unison <<'END'\n#!/bin/bash\n{script}\nEND\nchmod +x ~/fake/unison")
+
+
 @scenario
 def two_at_once():
     """A second run is refused."""
@@ -224,19 +229,37 @@ def question_left_open():
 
 
 @scenario
+def repeated_question():
+    """Unison repeats its question when ssh says something while it is open. It gets one answer: a second one would
+    be taken for the next question's."""
+    baseline()
+    fake_unison(r"""
+stty -echo
+printf 'local          srcsync-r...\n'
+for file in one two; do
+  printf 'changed  <-?-> changed    proj1/%s  [] ' $file
+  if [ $file = one ]; then sleep 1; printf 'ssh says something\nchanged  <-?-> changed    proj1/%s  [] ' $file; fi
+  read -r -n 1 answer; sleep 0.3; echo; echo "$file $answer" >> ~/fake/answers
+done
+printf 'Proceed with propagating updates? [] '; read -r -n 1 answer; echo; echo "proceed $answer" >> ~/fake/answers
+exit 3""")
+    out = sh(A, "cd ~ && (sleep 2; echo m; sleep 1; echo t; sleep 1; echo y) | PATH=~/fake:$PATH timeout 30 script -qec 'srcsync -i' /dev/null")[1]
+    check("each file is asked about once and gets its own answer", must(A, "cat ~/fake/answers") == "one >\ntwo <\nproceed y\n"
+          and out.count("one changed on both") == 1 and out.count("two changed on both") == 1, must(A, "cat ~/fake/answers") + out)
+
+
+@scenario
 def unknown_question():
     """A question srcsync doesn't know ends the run: an answer could do anything."""
     baseline()
-    must(A, r"""mkdir -p ~/fake && cat > ~/fake/unison <<'END'
-#!/bin/bash
-echo "Looking for changes"
+    fake_unison("""
 printf 'Shall I delete everything? [] '
-read -r -n 1 answer; echo "$answer" > ~/fake/answer
-echo; exit 3
-END
-chmod +x ~/fake/unison""")
+read -r -n 1 answer; echo; echo "$answer" >> ~/fake/answers
+printf 'Proceed with propagating updates? [] '
+read -r -n 1 answer; echo; echo "$answer" >> ~/fake/answers
+exit 3""")
     code, out = sh(A, "cd ~ && PATH=~/fake:$PATH timeout 20 srcsync")
-    check("it answers q and shows the question", code > 1 and must(A, "cat ~/fake/answer").strip() == "q" and "srcsync doesn't know: Shall I delete everything?" in out, out)
+    check("it answers q and shows the question, and no later question gets a yes", code > 1 and must(A, "cat ~/fake/answers").strip() == "q" and "srcsync doesn't know: Shall I delete everything?" in out, out)
 
 
 @scenario
