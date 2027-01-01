@@ -1,7 +1,7 @@
 """Both machines changed something."""
 import re
 
-from rig import HUB, STATE, A, B, baseline, check, must, settle, sh, staged, sync
+from rig import HUB, STAGE, STATE, A, B, baseline, check, look, must, settle, sh, staged, sync, terminal
 from scenarios import scenario
 
 
@@ -26,7 +26,7 @@ def same_file_changed():
         check(f"the same with `{term}` (Unison without colours)", code == 1 and plain.split("\n")[2:5] == out.split("\n")[2:5], plain)
     code, out = sh(B, "srcsync keep proj1 mine")
     check("`srcsync keep proj1 mine` on b exits 0", code == 0, out)
-    check("it says what went where", "1 to remote, 0 from remote, 0 still in conflict" in out, out)
+    check("it says what went where", re.search(r"^to remote\n  proj1\s+1$", out, re.MULTILINE) and "1 transferred, 0 skipped" in out, out)
     check("the hub has b's version", must(HUB, "cat /src/proj1/file2.txt") == text_b)
     code, out = sync(A)
     check("a syncs: exit 0, has b's version", code == 0 and must(A, "cat ~/src/proj1/file2.txt") == text_b, out)
@@ -50,19 +50,45 @@ def same_file_changed():
 def decided_by_hand():
     """-i asks about every conflict."""
     baseline()
-    must(A, "echo 'typed ahead' >> ~/src/proj1/file1.txt")
-    code, out = sh(A, "cd ~ && printf y | timeout 60 script -qec 'srcsync -i' /dev/null")
-    check("`srcsync -i`: Unison asks, y lets it go", code == 0 and "Proceed with propagating updates?" in out
-          and "typed ahead" in must(HUB, "cat /src/proj1/file1.txt"), out[-800:])
-    must(B, "srcsync")
-    must(A, "cd ~/src/proj1 && echo a >> file2.txt && git add file2.txt && srcsync")
-    must(B, "cd ~/src/proj1 && echo 'b, longer' >> file3.txt && git add file3.txt")
+    must(A, "cd ~/src/proj1 && for i in 1 2 3; do echo \"from a\" >> file$i.txt; done; git add file1.txt && srcsync")
+    must(B, "cd ~/src/proj1 && for i in 1 2 3; do echo \"from b, longer\" >> file$i.txt; done; git add file2.txt")
     want = staged(B)
-    code, out = sh(B, "cd ~ && printf /y | timeout 60 script -qec 'srcsync -i' /dev/null")
-    check("`srcsync -i` with the index skipped: Unison's exit code 1", code == 1 and "skipped: proj1/.git/index" in out, out[-800:])
+    # In this order: the index, file1, file2, file3, the last question.
+    code, out = terminal(B, "srcsync -i", "s", "d", "m", "t", "", "y")
+    check("it asks about each of them", all(f"{p} changed on both: mine, theirs, skip, or show the difference?" in out
+                                            for p in ("proj1/.git/index", "proj1/file1.txt", "proj1/file2.txt", "proj1/file3.txt")), out)
+    check("d shows the difference and asks again", re.search(r"--- remote\n +\+\+\+ mine\n +@@.*\n +content 1\n +-from a\n +\+from b, longer\n\s*proj1/file1\.txt changed", out)
+          and out.count("proj1/file1.txt changed on both") == 2, out)
+    check("mine, theirs and skip do what they say", "b, longer" in must(HUB, "cat /src/proj1/file1.txt") and must(B, "tail -1 ~/src/proj1/file2.txt") == "from a\n"
+          and must(B, "tail -1 ~/src/proj1/file3.txt") == "from b, longer\n" and must(HUB, "tail -1 /src/proj1/file3.txt") == "from a\n", out)
+    check("what was skipped is listed, exit 1", code == 1 and "left alone" in out and "proj1/file3.txt" in out.split("left alone")[1] and "git's own state (1 files)" in out, out)
     code, out = sync(B)
-    check("the next run still shows that conflict and leaves b's index alone", code == 1 and "proj1: git's own state (1 files)" in out
+    check("the next run still shows both and leaves b's index alone", code == 1 and "proj1/file3.txt" in out and "proj1: git's own state (1 files)" in out
           and staged(B) == want, out + staged(B))
+    code, out = terminal(B, "srcsync -i", "s", "t", "n")
+    check("n at the end: nothing changed", code == 1 and "nothing changed" in out and must(B, "tail -1 ~/src/proj1/file3.txt") == "from b, longer\n", out)
+
+
+@scenario
+def keep_is_a_sync():
+    """`keep` has what every run has: the look at git's index, and only what this machine syncs."""
+    baseline()
+    check("setup: looking rewrote b's index", look(B))
+    must(A, STAGE + " && echo 'from a' >> file2.txt && srcsync")
+    must(B, "echo 'from b, longer' >> ~/src/proj1/file2.txt")
+    want = staged(A)
+    code, out = sh(B, "srcsync keep proj1 mine")
+    check("b's file wins, its index that was only looked at doesn't", code == 0 and "from b" in must(HUB, "tail -1 /src/proj1/file2.txt") and staged(B) == want
+          and "only looked at here" in out, out + staged(B))
+    settle()
+    check("what a staged is still staged there", staged(A) == want, staged(A))
+
+    must(A, "mkdir -p ~/src/group/x ~/src/group/y && echo 1 | tee ~/src/group/x/f ~/src/group/y/f && srcsync")
+    must(B, "srcsync add group/x && srcsync")
+    for name in ("group", "nosuch"):
+        code, out = sh(B, f"srcsync keep {name} mine")
+        check(f"`keep {name}`, which b didn't pick: refused, with what it did pick", code not in (0, 1) and f"{name} isn't synced here" in out and "group/x" in out, out)
+    check("nothing came along", sh(B, "test -e ~/src/group/y")[0] != 0)
 
 
 @scenario

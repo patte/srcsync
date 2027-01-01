@@ -1,7 +1,7 @@
 """Which projects a machine syncs, and what becomes of deleted ones."""
 import re
 
-from rig import HUB, STAGE, A, B, baseline, check, control_characters, differ, logins, look, must, sh, staged, sync, tree
+from rig import HUB, STAGE, A, B, baseline, check, differ, logins, look, must, sh, staged, sync, tree
 from scenarios import scenario
 
 
@@ -22,9 +22,9 @@ def deleted_project():
     code, out = sync(A)
     check("a: exit 0, still has proj1", code == 0 and not differ("proj1", containers=(A, HUB)), out)
 
-    code, out = sh(B, "srcsync add proj1")
+    code, out = sh(B, "srcsync add proj1 && srcsync")
     check("`srcsync add proj1` brings it back on b", code == 0 and not differ("proj1", containers=(B, HUB)), out + differ("proj1", containers=(B, HUB)))
-    check("it says how much it copied", re.search(r"proj1: copied from remote \([1-9]\d* items?\)", out), out)
+    check("the run shows it", re.search(r"^from remote\n  proj1\s+1$", out, re.MULTILINE), out)
     # What came back is what b and the hub agree on from here: b only looks, a takes its change out of the index.
     check("setup: looking rewrote b's index", look(B) and staged(B).strip())
     must(A, "cd ~/src/proj1 && git restore --staged file1.txt && srcsync")
@@ -46,7 +46,7 @@ def deleted_project():
     code, out = sync(A)
     check("missing on the hub: a exits 1 with a note, keeps its copy",
           code == 1 and re.search(r"proj2: deleted on remote, still here", out) and tree(A, "proj2") == a_before, out)
-    code, out = sh(A, "srcsync add proj2")
+    code, out = sh(A, "srcsync add proj2 && srcsync")
     check("`srcsync add proj2` on a puts it back on the hub", code == 0 and not differ("proj2", containers=(A, HUB)), out)
     code, out = sync(A)
     check("then a's run exits 0", code == 0, out)
@@ -86,8 +86,8 @@ def keep_after_deleting():
     hub_before = tree(HUB, "proj1")
     must(B, "rm -rf ~/src/proj1")
     code, out = sh(B, "srcsync keep proj1 mine")
-    check("`keep proj1 mine` after deleting proj1: Unison's refusal is shown, the hub keeps it",
-          code in (2, 3) and "completely emptied" in out and "wins" not in out and tree(HUB, "proj1") == hub_before, out)
+    check("`keep proj1 mine` after deleting proj1: nothing happens, the note names the ways out",
+          code == 1 and "proj1: deleted here" in out and "nothing to sync" in out and tree(HUB, "proj1") == hub_before, out)
 
 
 @scenario
@@ -117,20 +117,15 @@ def nothing_picked():
 
 @scenario
 def emptied_on_the_hub():
-    """A project folder without anything in it."""
+    """A project folder without anything in it is treated like a deleted one, and doesn't stop the others."""
     baseline()
     must(B, "srcsync add proj2 && srcsync && srcsync")
     b_before = tree(B, "proj1")
     must(HUB, "find /src/proj1 -mindepth 1 -delete")
     must(B, "echo 'edit on b' >> ~/src/proj2/two.txt")
     code, out = sync(B)
-    check("proj1 emptied on the hub: the run fails with Unison's exit code", code in (2, 3), out)
-    check("Unison's own words are shown", "completely emptied in one replica" in out and "'proj1'" in out and "Aborting" in out, out)
-    check("no control characters in that", not control_characters(out), control_characters(out))
-    check("b's proj1 is untouched", tree(B, "proj1") == b_before)
-    code, out = sh(B, "cd ~ && script -qec srcsync /dev/null")
-    check("the same on a terminal", code in (2, 3) and "completely emptied in one replica" in out and "'proj1'" in out, out)
-    must(HUB, "rmdir /src/proj1")
+    check("proj1 emptied on the hub: a note, exit 1, b's proj1 is untouched", code == 1 and "proj1: deleted on remote, still here" in out
+          and tree(B, "proj1") == b_before, out)
+    check("proj2 syncs", "edit on b" in must(HUB, "cat /src/proj2/two.txt"), out)
     code, out = sh(B, "srcsync add proj1 && srcsync")
-    check("removing the empty folder on the hub and `srcsync add proj1` gets b going again",
-          code == 0 and not differ("proj1", "proj2", containers=(B, HUB)), out)
+    check("`srcsync add proj1` puts it back", code == 0 and not differ("proj1", "proj2", containers=(B, HUB)), out)

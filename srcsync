@@ -5,7 +5,7 @@
   srcsync -y, --yes           sync without asking (also what happens when no one is at a terminal)
   srcsync -n                  show what would be synced, change nothing
   srcsync -v                  with any of these: also list every file
-  srcsync -i                  hand the terminal to Unison: it asks about every conflict
+  srcsync -i                  asks about every conflict: mine, theirs, skip, or show the difference
   srcsync --mine-wins         for a first sync against a copy: where the two differ this machine's
                               version wins, and what only the remote has inside a project is removed there
   srcsync ls                  the projects on the remote and here
@@ -25,12 +25,10 @@ What is synced, and why the rest of this exists: README.md.
 import atexit
 import fcntl
 import functools
-import glob
 import json
 import os
 import pty
 import re
-import select
 import shlex
 import shutil
 import signal
@@ -153,6 +151,19 @@ def machine_id(fresh=False):
         return f.read()
 
 
+def load_rules():
+    try:
+        with open(os.path.join(STATE, "rules.json")) as f:
+            return set(json.load(f))
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def save_rules(rules):
+    with open(os.path.join(STATE, "rules.json"), "w") as f:
+        json.dump(sorted(rules), f, indent=0)
+
+
 # --- the remote ------------------------------------------------------------------------------------
 
 class Remote:
@@ -191,16 +202,24 @@ class Remote:
         return [n for n in out.decode("utf-8", "surrogateescape").splitlines() if n and not self.config.never(n)]
 
     def existing(self, paths):
-        """Which of these paths exist on the remote."""
+        """Which of these paths exist on the remote. An emptied folder is a deleted project too."""
         if not paths:
             return set()
         q = shlex.quote(self.config.remote_path)
         tests = " ".join(shlex.quote(p) for p in paths)
-        out = self.run(f"cd {q} && for p in {tests}; do [ -e \"$p\" ] && printf '%s\\n' \"$p\"; done; true")
+        out = self.run(f"cd {q} && for p in {tests}; do {{ [ -L \"$p\" ] || [ -f \"$p\" ] || [ -n \"$(ls -A -- \"$p\" 2>/dev/null)\" ]; }} && printf '%s\\n' \"$p\"; done; true")
         return set(out.decode("utf-8", "surrogateescape").splitlines())
 
     def read(self, path):
         return self.run("cat -- " + shlex.quote(os.path.join(self.config.remote_path, path)), check=False)
+
+    def times(self, paths):
+        """-> {path: its modification time on the remote}"""
+        script = f"cd {shlex.quote(self.config.remote_path)} && xargs -0r stat -c '%Y %n' --"
+        r = subprocess.run(self._ssh("-o", "BatchMode=yes") + [script], input="\0".join(paths).encode("utf-8", "surrogateescape"),
+                           stdout=subprocess.PIPE, check=False)
+        lines = (line.split(" ", 1) for line in r.stdout.decode("utf-8", "surrogateescape").splitlines())
+        return {path: int(when) for when, path in lines}
 
     def close(self):
         if os.path.exists(self.socket):
@@ -475,7 +494,7 @@ def saved_index(index):
 def save_indexes(root, indexes, skip=()):
     os.makedirs(os.path.join(STATE, "index"), exist_ok=True)
     for index in indexes:
-        if index in skip:
+        if any(index == s or index.startswith(s + "/") for s in skip):
             continue
         src, dst = os.path.join(root, index), saved_index(index)
         try:
@@ -508,9 +527,7 @@ def judge_index(root, remote, index):
 
 # --- unison -------------------------------------------------------------------------------------
 
-def write_profile(name, config, remote, paths, found, extra=()):
-    unison = os.path.join(STATE, "unison")
-    os.makedirs(unison, exist_ok=True)
+def write_profile(config, remote, picked, mine_wins):
     lines = [
         "root = " + config.root,
         "root = " + config.remote_root,
@@ -523,141 +540,164 @@ def write_profile(name, config, remote, paths, found, extra=()):
         "logfile = " + os.path.join(STATE, "unison.log"),
         # What a sync overwrites or deletes is kept, on the machine that loses it.
         "backup = Name *",
-        "backupnot = Regex (.*/)?\\.git(/.*)?",
+        r"backupnot = Regex (.*/)?\.git(/.*)?",
         "backuploc = central",
         "maxbackups = 3",
+        "diff = diff -u -L remote -L mine CURRENT2 CURRENT1",
+        # git rewrites these in place, often at the same size within a second: Unison's fast check misses that.
+        "ignore = Name *_EDITMSG",
+        # No other rule is meant for what is inside .git: a branch may be called target. (The end: all but *MSG.)
+        r"ignorenot = Regex (.*/)?\.git/.*([^G]|[^S]G|[^M]SG)",
     ]
     lines += ["ignore = Regex (.*/)?" + name_regex(n) for n in config.never_names]
-    # git rewrites these in place, often at the same size within a second: Unison's fast check misses that.
-    lines += ["ignore = Name *_EDITMSG"]
-    # No other rule is meant for what is inside .git: a branch may be called target. (The end: all but *MSG.)
-    lines += [r"ignorenot = Regex (.*/)?\.git/.*([^G]|[^S]G|[^M]SG)"]
-    lines += ["ignore = Path " + unison_path(p) for p in sorted(found.ignored)]
-    lines += ["ignore = Regex " + rule.regex for rule in sorted(found.rules, key=str)]
-    lines += ["path = " + p for p in paths]
-    lines += list(extra)
-    with open(os.path.join(unison, name + ".prf"), "w", encoding="utf-8", errors="surrogateescape") as f:
+    lines += ["ignore = Path " + unison_path(p) for p in sorted(picked.found.ignored)]
+    lines += ["ignore = Regex " + rule.regex for rule in sorted(picked.found.rules, key=str)]
+    lines += ["path = " + p for p in picked.paths]
+    # Unison may remember such a project from before, and would take the side without it for a deletion.
+    lines += [f"forcepartial = Path {unison_path(p)} -> {side}" for p, side in picked.one_sided.items()]
+    if mine_wins:
+        lines.append("force = " + config.root)
+    os.makedirs(os.path.join(STATE, "unison"), exist_ok=True)
+    with open(os.path.join(STATE, "unison", "srcsync.prf"), "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write("\n".join(lines) + "\n")
 
 
-# With a TERM set Unison colours its arrows and counts.
-COLOUR = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-PLAN = re.compile(r"^(.{8}) (---->|====>|<----|<====|<-\?->|<=\?=>|<-M->|<=M=>) (.{10})\s+(.*?)\s*$")
-DETAIL = re.compile(r"^\S.{11} : (?:.*?modified on (\d{4}-\d\d-\d\d) at (\d\d:\d\d:\d\d)|.*)")
+ITEM = re.compile(r"^(.{8}) (---->|====>|<----|<====|<-\?->|<=\?=>|<-M->|<=M=>) (.{10})\s+(.*?)\s*$")
 DONE = re.compile(r"Synchronization (complete|incomplete) at .*\((\d+) items? transferred, (\d+) skipped, (\d+) failed\)")
+PROGRESS = re.compile(r"\d+%\s.*?ETA")
+QUESTION = re.compile(r"\[(<\w+>)?\] +$")
 
 
-class Result:
-    def __init__(self, dry=False, forced=False):
-        self.dry, self.forced = dry, forced
-        self.to_remote, self.from_remote, self.conflicts, self.problems = [], [], [], []
-        self.sizes = []
-        self.transferred = self.skipped = self.failed = 0
-        self.deletes = set()
-        self.times = {}  # path -> [this machine's time, the remote's], as far as Unison said
-        self.item = None
-        self.nothing = False
-        self.code = 0
-        self.last = []
+@dataclass
+class Plan:
+    """What Unison is going to do, and how it went."""
+    to_remote: list = field(default_factory=list)
+    from_remote: list = field(default_factory=list)
+    conflicts: list = field(default_factory=list)
+    deletes: set = field(default_factory=set)
+    replaces: list = field(default_factory=list)  # forced over another version on the remote
+    emptied: list = field(default_factory=list)  # projects one side has nothing of
+    problems: list = field(default_factory=list)
+    failures: list = field(default_factory=list)
+    skips: list = field(default_factory=list)  # Unison's own, besides the conflicts
+    transferred: int = 0
+    finished: bool = False
+    declined: bool = False
+    last: list = field(default_factory=list)
+    code: int = 0
 
-    def newer(self):
-        """What would go to the remote although the remote's copy is the newer one."""
-        return {p for p in self.to_remote if len(self.times.get(p, ())) == 2 and all(self.times[p])
-                and self.times[p][1] > self.times[p][0]}
-
-    def line(self, line):
+    def read(self, line):
+        """One line of what Unison says."""
         if line.strip():
-            self.last = (self.last + [line.strip()])[-8:]
-        m = DETAIL.match(line)
-        if m and self.item and len(self.times.setdefault(self.item, [])) < 2:
-            self.times[self.item].append(m.group(1) and m.group(1) + " " + m.group(2))
-            return
-        m = PLAN.match(line)
-        self.item = m.group(4) if m else None
-        if m:
-            left, arrow, right, path = m.group(1).strip(), m.group(2), m.group(3).strip(), m.group(4)
-            # ====> and <==== are what prefer and force decided.
-            to_remote, from_remote = arrow in ("---->", "====>"), arrow in ("<----", "<====")
-            if self.dry and not (to_remote or from_remote):
-                # A dry run blocks every change, and Unison then draws no direction: the side that
-                # shows a change is where it would come from.
-                to_remote = self.forced or bool(left and not right)
-                from_remote = not to_remote and bool(right and not left)
-            if to_remote:
-                self.to_remote.append(path)
-                if left == "deleted" or (not left and right not in ("changed", "props")):
-                    self.deletes.add(path)  # forced: it exists only there
-            elif from_remote:
-                self.from_remote.append(path)
-                if right == "deleted" or (not right and left not in ("changed", "props")):
-                    self.deletes.add(path)
-            else:
-                self.conflicts.append(path)
-            return
-        m = DONE.search(line)
-        if m:
-            self.transferred, self.skipped, self.failed = (int(m.group(i)) for i in (2, 3, 4))
-        elif " to be synced from " in line:
-            self.sizes.append(line.strip())
+            self.last = [*self.last, line.strip()][-8:]
+        if m := ITEM.match(line):
+            self.item(*(part.strip() for part in m.groups()))
+        elif m := DONE.search(line):
+            self.transferred, self.finished = int(m.group(2)), True
         elif line.startswith("Nothing to do"):
-            self.nothing = True
-        elif (re.match(r"^\s*(failed|skipped): ", line) or line.startswith(("Fatal error", "Error", "Failed"))) \
-                and not any(line.strip().startswith("skipped: " + c + " (") for c in self.conflicts):
+            self.finished = True
+        elif m := re.match(r"^  '(.*)'$", line):
+            self.emptied.append(m.group(1))
+        elif m := re.match(r"^\s*(failed|skipped): (.*)$", line):
+            if m.group(1) == "failed":
+                self.failures.append(m.group(2))
+            elif any(m.group(2).startswith(c + " (") for c in self.conflicts):
+                return
+            else:
+                self.skips.append(m.group(2))
+            self.problems.append(line.strip())
+        elif line.startswith(("Fatal error", "Error", "Failed")):
             self.problems.append(line.strip())
 
+    def item(self, left, arrow, right, path):
+        if arrow not in ("---->", "====>", "<----", "<===="):
+            self.conflicts.append(path)
+            return
+        outgoing = ">" in arrow
+        (self.to_remote if outgoing else self.from_remote).append(path)
+        source, target = (left, right) if outgoing else (right, left)
+        if source == "deleted" or (not source and target not in ("changed", "props")):
+            self.deletes.add(path)
+        elif "=" in arrow and outgoing and target:
+            self.replaces.append(path)
 
-def run_unison(profile, quiet=False, interactive=False, dry=False, forced=False):
-    """Runs Unison on a terminal of its own, shows its progress line and collects the rest."""
-    env = dict(os.environ, UNISON=os.path.join(STATE, "unison"), UNISONLOCALHOSTNAME=machine_id())
-    command = ["unison", profile, "-ui", "text"]
-    result = Result(dry, forced)
-    if interactive:
-        result.code = subprocess.call(command, env=env)
-        return result
-    master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 500, 0, 0))  # wide: paths in full
-    process = subprocess.Popen(command + ["-batch"], env=env, stdin=subprocess.DEVNULL, stdout=slave,
-                               stderr=slave, close_fds=True)
-    os.close(slave)
-    width = shutil.get_terminal_size().columns - 1
-    live = sys.stdout.isatty() and not quiet
-    buffer, shown = b"", False
-    open_ = True
-    while open_:
-        ready, _, _ = select.select([master], [], [], 0.2)
-        if ready:
+
+class Unison:
+    """One conversation with Unison, on a terminal of its own. It compares both sides, asks about every conflict, shows
+    what it is going to do, asks once more and does exactly that.
+
+    settle(path) -> '>', '<' or '/': mine, the remote's or neither, for what both sides changed; 'd' shows the difference.
+    review(plan) -> go ahead? Called once, when the plan is complete and nothing has been done yet."""
+
+    def __init__(self, settle, review, may_be_empty, progress):
+        self.settle, self.review, self.may_be_empty, self.progress = settle, review, may_be_empty, progress
+        self.plan, self.reviewed, self.showing_difference = Plan(), False, False
+        self.width = shutil.get_terminal_size().columns - 1
+
+    def run(self):
+        env = dict(os.environ, UNISON=os.path.join(STATE, "unison"), UNISONLOCALHOSTNAME=machine_id(), TERM="dumb")
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 500, 0, 0))  # wide: paths in full
+        process = subprocess.Popen(["unison", "srcsync", "-ui", "text"], env=env, stdin=slave, stdout=slave, stderr=slave,
+                                   close_fds=True, start_new_session=True)
+        os.close(slave)
+        atexit.register(process.terminate)
+        rest, more = b"", True
+        while more:
             try:
                 chunk = os.read(master, 65536)
             except OSError:  # Linux reports the closed terminal as an error, macOS as end of file
                 chunk = b""
-            open_ = bool(chunk)
-        elif process.poll() is not None:
-            chunk, open_ = b"", False
-        else:
-            continue
-        buffer = (buffer + chunk).replace(b"\r\n", b"\n")
-        if not open_:
-            buffer += b"\n"
-        while True:
-            cut = min((i for i in (buffer.find(b"\n"), buffer.find(b"\r")) if i >= 0), default=-1)
-            if cut < 0 or (buffer[cut:cut + 1] == b"\r" and cut == len(buffer) - 1):
-                break  # a \r at the very end may still become \r\n
-            text, end = COLOUR.sub("", buffer[:cut].decode("utf-8", "replace")), buffer[cut:cut + 1]
-            buffer = buffer[cut + 1:]
-            progress = re.search(r"\d+%\s.*?ETA", text)
-            if end == b"\n":
-                result.line(text[progress.end():].strip() if progress else text.rstrip())
-            elif live and text.strip():
-                show = progress.group(0) if progress else text.strip()
-                sys.stdout.write("\r\033[K  " + show[:width - 2])
-                sys.stdout.flush()
-                shown = True
-    if shown:
-        sys.stdout.write("\r\033[K")
-        sys.stdout.flush()
-    os.close(master)
-    result.code = process.wait()
-    return result
+            more = bool(chunk)
+            *parts, rest = re.split(rb"(\r?\n|\r(?=[^\n]))", rest + chunk + (b"" if more else b"\n"))
+            for text, end in zip(parts[::2], parts[1::2]):
+                self.hear(text.decode("utf-8", "surrogateescape"), passing=end == b"\r")
+            text = rest.decode("utf-8", "surrogateescape")
+            if QUESTION.search(text):
+                rest = b""
+                self.show("")
+                os.write(master, self.answer(QUESTION.sub("", text).strip("\r")).encode())
+        self.show("")
+        os.close(master)
+        self.plan.code = process.wait()
+        if self.plan.finished and not self.reviewed:  # with nothing to transfer Unison has no last question
+            self.review(self.plan)
+        return self.plan
+
+    def show(self, text):
+        """The one line that is overwritten again and again."""
+        if self.progress:
+            sys.stdout.write("\r\033[K" + text[:self.width])
+            sys.stdout.flush()
+
+    def hear(self, text, passing):
+        if progress := PROGRESS.search(text):
+            self.show("  " + progress.group(0))
+            text = text[progress.end():].strip()
+        elif passing and text.strip():
+            self.show("  " + text.strip())
+        if self.showing_difference:
+            if text.startswith(("---", "+++", "@@", " ", "-", "+", "Binary", "Can")):
+                say("  " + text)
+        elif not passing:
+            self.plan.read(text.rstrip())
+
+    def answer(self, question):
+        self.showing_difference = False
+        if "Press return" in question:
+            return " "
+        if "really want to proceed" in question:  # one side has nothing of some projects
+            return "y" if set(self.plan.emptied) <= set(self.may_be_empty) else "q"
+        if "Proceed with" in question:
+            self.reviewed = True
+            self.plan.declined = not self.review(self.plan)
+            return "q" if self.plan.declined else "y"
+        if m := ITEM.match(question):
+            key = self.settle(m.group(4))
+            self.showing_difference = key == "d"
+            return key
+        self.plan.problems.append("Unison asks something srcsync doesn't know: " + question.strip())
+        return "q"
 
 
 def project_of(path, projects):
@@ -665,93 +705,67 @@ def project_of(path, projects):
     return next((p for p in projects if path == p or path.startswith(p + "/")), path.split("/", 1)[0])
 
 
-def gave_up(result):
-    say(f"Unison gave up (exit code {result.code}). Its last words:")
-    for line in result.last:
+def gave_up(plan):
+    say(f"Unison gave up (exit code {plan.code}). Its last words:")
+    for line in plan.last:
         say("  " + line)
+    for problem in plan.problems:
+        if problem not in plan.last:
+            say(problem)
     say("Log: " + os.path.join(STATE, "unison.log"))
-    if any("archive" in line.lower() for line in result.last):
-        say("If this machine was rebuilt or rolled back: `srcsync --fresh` compares everything anew.")
-    return result.code
+    if any("archive" in line.lower() for line in plan.last):
+        say("If this machine was rolled back: `srcsync --fresh` compares everything anew.")
+    return max(plan.code, 2)
 
 
-def report(title, paths, projects, result=None, verbose=False, where="", done=True):
+# --- what a run says ------------------------------------------------------------------------------
+
+def report(title, paths, projects, marks, verbose):
     """A heading, then one line per project: how many items, and what is special about them.
-    where: the side on which this direction deletes."""
+    marks: (words for one, words for many, words behind a single file, the paths they are for)."""
     if not paths:
         return
-    deletes = result.deletes if result else ()
-    newer = result.newer() if result else ()
     groups = {}
     for p in paths:
         groups.setdefault(project_of(p, projects), []).append(p)
     width = max(len(name) for name in groups)
     say(title)
     for name, items in sorted(groups.items()):
-        gone, late = sum(p in deletes for p in items), sum(p in newer for p in items)
-        extra = ", ".join(x for x in (f"{gone} deletion{'s' if gone > 1 else ''} {where}" if gone else "",
-                                      f"{late} newer on remote" if late else "") if x)
+        counts = [(sum(p in which for p in items), one, many) for one, many, _, which in marks]
+        extra = ", ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts if n)
         say(f"  {name:<{width}}  {len(items):>6}" + (f"   ({extra})" if extra else ""))
-        if verbose:
-            for p in sorted(items):
-                mark = ("deleted " if done else "will be deleted ") + where if p in deletes else \
-                    "newer on remote" if p in newer else ""
-                say(f"      {p}" + (f"   ({mark})" if mark else ""))
+        for p in sorted(items) if verbose else ():
+            mark = next((words for _, _, words, which in marks if p in which), "")
+            say(f"      {p}" + (f"   ({mark})" if mark else ""))
 
 
-# --- commands -----------------------------------------------------------------------------------
-
-def lock():
-    os.makedirs(STATE, exist_ok=True)
-    handle = open(os.path.join(STATE, "lock"), "w")  # noqa: SIM115  stays open: the lock lasts as long as the run
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        die("another srcsync is running")
-    return handle
+def newer_on_remote(config, remote, paths):
+    """-> {path: (time here, time there)} for what would be replaced although the remote's is the newer one."""
+    found = {}
+    for p, there in remote.times(paths).items():
+        here = int(os.lstat(os.path.join(config.root, p)).st_mtime)
+        if there > here:
+            found[p] = tuple(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) for t in (here, there))
+    return found
 
 
-def select_paths(config, remote, projects, known):
-    """-> (paths to sync, notes about the ones left out). A project that was synced before and is
-    now missing on one side was deleted there: Unison would refuse the whole run over it."""
-    here = sorted(n for n in os.listdir(config.root) if not config.never(n))
-    there = remote.listing()
-    if "*" in projects:
-        stay, _ = read_ignore_file(config.root, "")
-        wanted = sorted({n for n in set(here) | set(there) if not which(stay, n)}
-                        | {p for p in projects if p != "*"})
-    else:
-        # The ignore files above a pick hold for it, so they are synced with it.
-        above = {os.path.join(*parts[:depth], IGNORE_FILE)
-                 for parts in (p.split("/") for p in projects) for depth in range(len(parts))}
-        above = sorted(f for f in above if not any(f.startswith(p + "/") for p in projects))
-        wanted = list(projects) + [f for f in above if os.path.lexists(os.path.join(config.root, f))
-                                   or f in remote.existing(above)]
-    on_remote = remote.existing(wanted)
-    stop = f"put it in {IGNORE_FILE}" if "*" in projects else "`srcsync rm {}`"
-    paths, notes = [], []
-    for p in wanted:
-        full = os.path.join(config.root, p)
-        # An emptied folder is a deleted project too, and Unison refuses the whole run over either.
-        local = os.path.lexists(full) and not (os.path.isdir(full) and not os.path.islink(full) and not os.listdir(full))
-        remote = p in on_remote
-        if local and remote or (local or remote) and p not in known:
-            paths.append(p)
-        elif local or remote:
-            gone, still = ("on remote", "here") if local else ("here", "on remote")
-            notes.append(f"{p}: deleted {gone}, still {still}. Left alone: {stop.format(p)} to stop syncing it here, "
-                         f"`srcsync add {p}` copies it back.")
-        else:
-            notes.append(f"{p}: neither here nor on remote")
-    return paths, notes
-
-
-def load_rules():
-    try:
-        with open(os.path.join(STATE, "rules.json")) as f:
-            return set(json.load(f))
-    except (FileNotFoundError, ValueError):
-        return None
+def show_plan(plan, paths, settled, newer, verbose):
+    """What a run is going to do: one project per line, then whatever needs a word."""
+    def deletions(where):
+        return f"deletion {where}", f"deletions {where}", f"will be deleted {where}", plan.deletes
+    report("to remote", plan.to_remote, paths, [deletions("on remote"), ("newer on remote",) * 3 + (newer,)], verbose)
+    report("from remote", plan.from_remote, paths, [deletions("here")], verbose)
+    if newer and not verbose:
+        say("newer on remote than here, and --mine-wins replaces them:")
+        for p, (here, there) in sorted(newer.items())[:15]:
+            say(f"  {p}   (here {here}, remote {there})")
+        if len(newer) > 15:
+            say(f"  and {len(newer) - 15} more: add -v to list every file")
+    for path, winner in sorted(settled.items()):
+        where, whose = ("here", "the remote's") if winner == "theirs" else ("on the other machine", "this machine's")
+        say(f"{path.split('/.git/')[0]}: git's index was only looked at {where}, {whose} wins")
+    if plan.conflicts:
+        show_conflicts(plan.conflicts, paths)
 
 
 def show_conflicts(conflicts, paths):
@@ -766,214 +780,205 @@ def show_conflicts(conflicts, paths):
         say(f"  -> srcsync keep {top} mine|theirs")
 
 
-def show_plan(result, paths, settled, fresh_rules, ignored, notes, verbose, done):
-    """What a run does, or did: one project per line, then whatever needs a word."""
-    report("to remote", result.to_remote, paths, result, verbose, "on remote", done)
-    report("from remote", result.from_remote, paths, result, verbose, "here", done)
-    late = sorted(result.newer())
-    if late and not verbose:
-        say("newer on remote than here, and --mine-wins replaces them:")
-        for p in late[:15]:
-            say(f"  {p}   (here {result.times[p][0]}, remote {result.times[p][1]})")
-        if len(late) > 15:
-            say(f"  and {len(late) - 15} more: add -v to list every file")
-    for path, winner in sorted(settled.items()):
-        where, whose = ("here", "the remote's") if winner == "theirs" else ("on the other machine", "this machine's")
-        say("{}: git's index was only looked at {}, {} {}".format(path.split("/.git/")[0], where, "took" if done else "will take", whose))
-    if fresh_rules:
+def show_new_rules(ignored, seen):
+    """A rule met for the first time is shown once, a new file under a known rule is not."""
+    fresh = {}
+    for path, rule in sorted(ignored.items()):
+        if rule not in seen:
+            fresh.setdefault(rule, path)
+    if fresh:
         say(f"newly ignored (`srcsync why PATH` explains; a `!pattern` line in {IGNORE_FILE} syncs it anyway):")
-        for rule in fresh_rules[:12]:
-            say(f"  {next(p for p, r in sorted(ignored.items()) if r == rule)}  ({rule})")
-        if len(fresh_rules) > 12:
-            say(f"  and {len(fresh_rules) - 12} more: `srcsync ignores`")
-    for note in notes:
-        say(note)
+    for rule, path in list(fresh.items())[:12]:
+        say(f"  {path}  ({rule})")
+    if len(fresh) > 12:
+        say(f"  and {len(fresh) - 12} more: `srcsync ignores`")
 
 
-def confirm(question):
+def ask(question):
     try:
-        return input(question).strip().lower() in ("y", "yes")
+        return input(question).strip().lower()
     except EOFError:
         say()
-        return False
+        return ""
 
 
-def sync(interactive=False, quiet=False, fresh=False, dry=False, mine_wins=False, verbose=False, yes=False):
+# --- a run --------------------------------------------------------------------------------------
+
+def lock():
+    os.makedirs(STATE, exist_ok=True)
+    handle = open(os.path.join(STATE, "lock"), "w")  # noqa: SIM115  stays open: the lock lasts as long as the process
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        die("another srcsync is running")
+    atexit.register(handle.close)
+
+
+@dataclass
+class Picked:
+    """What takes part in a run."""
+    paths: list = field(default_factory=list)
+    one_sided: dict = field(default_factory=dict)  # path only one side has -> the root of that side
+    notes: list = field(default_factory=list)  # about what doesn't take part
+    found: Scan = field(default_factory=Scan)
+
+
+def pick(config, remote, projects, known, mine_wins):
+    """A project that was synced before and is now missing on one side was deleted there, and is left alone."""
+    picked = Picked()
+    here = sorted(n for n in os.listdir(config.root) if not config.never(n))
+    if "*" in projects:
+        stay, _ = read_ignore_file(config.root, "")
+        wanted = sorted({n for n in set(here) | set(remote.listing()) if not which(stay, n)}
+                        | {p for p in projects if p != "*"})
+    else:
+        # The ignore files above a pick hold for it, so they are synced with it.
+        above = {os.path.join(*parts[:depth], IGNORE_FILE)
+                 for parts in (p.split("/") for p in projects) for depth in range(len(parts))}
+        above = sorted(f for f in above if not any(f.startswith(p + "/") for p in projects))
+        there = remote.existing(above)
+        wanted = list(projects) + [f for f in above if os.path.lexists(os.path.join(config.root, f)) or f in there]
+    on_remote = remote.existing(wanted)
+    stop = f"put it in {IGNORE_FILE}" if "*" in projects else "`srcsync rm {}`"
+    only_there = []
+    for p in wanted:
+        full = os.path.join(config.root, p)
+        # An emptied folder is a deleted project too.
+        here = os.path.lexists(full) and not (os.path.isdir(full) and not os.path.islink(full) and not os.listdir(full))
+        there = p in on_remote
+        if not here and not there:
+            picked.notes.append(f"{p}: neither here nor on remote")
+        elif here and there:
+            picked.paths.append(p)
+        elif p in known:
+            gone, still = ("on remote", "here") if here else ("here", "on remote")
+            picked.notes.append(f"{p}: deleted {gone}, still {still}. Left alone: {stop.format(p)} to stop syncing it here, "
+                                f"`srcsync add {p}` copies it back.")
+        elif there and mine_wins:
+            only_there.append(p)
+        else:
+            picked.paths.append(p)
+            picked.one_sided[p] = config.root if here else config.remote_root
+    if only_there:
+        # Only what is here is made the same on the remote: a project the remote alone has may be another machine's.
+        picked.notes.append("only on remote: --mine-wins leaves it alone, a plain run would copy it here\n  " + "\n  ".join(only_there))
+    picked.found = scan_all(config, picked.paths)
+    for p, reason in picked.found.broken.items():
+        picked.paths.remove(p)
+        picked.one_sided.pop(p, None)
+        picked.notes.append(f"{p}: left out, {reason}")
+    return picked
+
+
+@dataclass
+class Options:
+    dry: bool = False
+    yes: bool = False
+    verbose: bool = False
+    quiet: bool = False
+    interactive: bool = False  # ask about every conflict
+    mine_wins: bool = False
+    fresh: bool = False
+    winner: str = None  # 'mine' or 'theirs', for what both sides changed
+
+
+def sync(projects, options):
     config = Config()
-    projects = read_projects()
     if not projects:
         die("no projects picked. `srcsync add PROJECT`, or put * in {} for everything.".format(os.path.join(CONFIG, "projects")))
     if not os.path.isdir(config.root):
         die(f"{config.root} doesn't exist")
-    held = lock()
-    known = load_known()
-    remote = Remote(config)
-    paths, notes = select_paths(config, remote, projects, known)
-    extra = []
-    if mine_wins:
-        # Only what is here is made the same on the remote: a project the remote alone has may be another machine's.
-        only_there = [p for p in paths if not os.path.lexists(os.path.join(config.root, p))]
-        paths = [p for p in paths if p not in only_there]
-        extra.append("force = " + config.root)
-        if only_there:
-            notes.append("only on remote: --mine-wins leaves it alone, a plain run would copy it here\n  " + "\n  ".join(only_there))
-    if not paths:
-        for note in notes:
-            say("  " + note)
-        die("nothing to sync", 1)
-    started = time.time()
-    found = scan_all(config, paths)
-    for p, reason in found.broken.items():
-        paths.remove(p)
-        notes.append(f"{p}: left out, {reason}")
-    if not paths:
-        for note in notes:
-            say("  " + note)
-        die("nothing to sync", 1)
-    say(f"{len(paths)} projects, {len(found.ignored)} paths ignored ({time.time() - started:.1f} s)")
-    # A rule seen for the first time is shown once, a new file under a known rule is not.
-    seen = load_rules()
-    rules = set(found.ignored.values())
-    fresh_rules = sorted(rules - seen) if seen is not None else []
-    if fresh:
+    lock()
+    if options.fresh:
         machine_id(fresh=True)
-    first = not glob.glob(os.path.join(STATE, "unison", "ar*")) or fresh
+    known, seen = load_known(), load_rules()
+    remote = Remote(config)
+    started = time.time()
+    picked = pick(config, remote, projects, known, options.mine_wins)
+    if not picked.paths:
+        for note in picked.notes:
+            say("  " + note)
+        die("nothing to sync", 1)
+    say(f"{len(picked.paths)} projects, {len(picked.found.ignored)} paths ignored ({time.time() - started:.1f} s)")
+    write_profile(config, remote, picked, options.mine_wins)
+    settled = {}  # git indexes that were only looked at on one side -> the other side, which wins
 
-    # At a terminal the plan comes first and is confirmed. A script gets what it asked for.
-    ask = not (dry or yes or interactive) and sys.stdin.isatty() and sys.stdout.isatty()
-    if dry or ask:
-        blocked = [f"{what} = {root}" for root in (config.root, config.remote_root)
-                   for what in ("nocreation", "noupdate", "nodeletion")]
-        write_profile("srcsync-plan", config, remote, paths, found, extra + blocked)
-        plan = run_unison("srcsync-plan", quiet=quiet, dry=True, forced=mine_wins)
-        if plan.code >= 2:
-            return gave_up(plan)
-        settled = {p: v for p in plan.conflicts if INDEX.fullmatch(p) for v in [judge_index(config.root, remote, p)] if v}
-        conflicts = [c for c in plan.conflicts if c not in settled]
-        show_plan(plan, paths, settled, fresh_rules, found.ignored, notes, verbose, done=False)
-        if conflicts:
-            show_conflicts(conflicts, paths)
-        todo = plan.to_remote or plan.from_remote or settled
-        if dry:
-            say("dry run: nothing changed" if todo or conflicts else "dry run: nothing to do")
-            return 0
-        if not todo and not first:
-            say("nothing to do")
-            return 1 if conflicts or notes else 0
-        # The first run also has to leave Unison its memory, even when the two sides are the same.
-        if todo and not confirm("go ahead? [y/N] "):
-            say("nothing changed")
-            return 1
+    def settle(path):
+        if INDEX.fullmatch(path) and (winner := judge_index(config.root, remote, path)):
+            settled[path] = winner
+        else:
+            winner = options.winner
+        if not winner and options.interactive:
+            reply = ask(f"{path} changed on both: mine, theirs, skip, or show the difference? [m/t/s/d] ")
+            winner = {"m": "mine", "t": "theirs", "d": "difference"}.get(reply[:1])
+        return {"mine": ">", "theirs": "<", "difference": "d", None: "/"}[winner]
 
-    write_profile("srcsync", config, remote, paths, found, extra)
-    result = run_unison("srcsync", interactive=interactive, quiet=quiet, forced=mine_wins)
-    if result.code in (0, 1):
-        with open(os.path.join(STATE, "rules.json"), "w") as f:
-            json.dump(sorted(rules | (seen or set())), f, indent=0)
-    if interactive:
-        # Unison had the terminal, so what it skipped is unknown: only a clean end counts as a sync.
-        if result.code == 0:
-            save_indexes(config.root, indexes_in(config.root, found.repos))
-            save_known(known | set(paths))
-        return result.code
+    def review(plan):
+        show_plan(plan, picked.paths, settled, newer_on_remote(config, remote, plan.replaces) if plan.replaces else {}, options.verbose)
+        show_new_rules(picked.found.ignored, picked.found.ignored.values() if seen is None else seen)
+        for note in picked.notes:
+            say(note)
+        if options.dry:
+            return False
+        # A script gets what it asked for.
+        unattended = options.yes or not (sys.stdin.isatty() and sys.stdout.isatty())
+        return unattended or not (plan.to_remote or plan.from_remote) or ask("go ahead? [y/N] ") in ("y", "yes")
 
-    # Index conflicts that mean nothing are settled here; the rest is shown.
-    settled = {p: v for p in result.conflicts if INDEX.fullmatch(p) for v in [judge_index(config.root, remote, p)] if v}
-    for winner in ("mine", "theirs"):
-        chosen = [p for p, v in settled.items() if v == winner]
-        if chosen:
-            write_profile("srcsync-index", config, remote, chosen, found,
-                          ["prefer = " + (config.root if winner == "mine" else config.remote_root)])
-            again = run_unison("srcsync-index", quiet=True)
-            if again.code not in (0, 1):
-                settled = {p: v for p, v in settled.items() if v != winner}
-    conflicts = [c for c in result.conflicts if c not in settled]
-    # After a run that Unison gave up nothing is known to be in sync: the saved indexes stay as the last sync left them.
-    if result.code in (0, 1):
-        save_indexes(config.root, indexes_in(config.root, found.repos + repos_in(config.root, result.from_remote)), skip=conflicts)
-        save_known(known | set(paths))
-
-    if not ask:  # otherwise the plan above said it
-        show_plan(result, paths, settled, fresh_rules, found.ignored, notes, verbose, done=True)
-    for problem in result.problems:
+    plan = Unison(settle, review, picked.one_sided, sys.stdout.isatty() and not options.quiet).run()
+    if not plan.finished and not plan.declined:
+        return gave_up(plan)
+    changes = plan.to_remote or plan.from_remote
+    if options.dry:
+        say("dry run: nothing changed" if changes or plan.conflicts else "dry run: nothing to do")
+        return 0
+    if plan.declined:
+        say("nothing changed")
+        return 1
+    arrived = repos_in(config.root, plan.from_remote)
+    save_indexes(config.root, indexes_in(config.root, picked.found.repos + arrived), skip=plan.conflicts + plan.failures)
+    save_known(known | set(picked.paths))
+    save_rules(set(picked.found.ignored.values()) | (seen or set()))
+    for problem in plan.problems:
         say(problem)
-    if conflicts and not ask:
-        show_conflicts(conflicts, paths)
-    if result.code >= 2:
-        return gave_up(result)
     took = f"{time.time() - started:.0f} s"
-    if result.nothing and not settled:
-        say(f"nothing to do ({took})")
-    else:
-        say(f"done in {took}: {result.transferred} transferred, {len(conflicts) + len(result.problems)} skipped, {result.failed} failed")
-    held.close()
-    return 1 if conflicts or notes or result.problems else 0
+    skipped = len(plan.conflicts) + len(plan.skips)
+    say(f"done in {took}: {plan.transferred} transferred, {skipped} skipped, {len(plan.failures)} failed"
+        if changes or skipped or plan.problems else f"nothing to do ({took})")
+    return plan.code if plan.code > 1 else 1 if plan.conflicts or picked.notes or plan.problems else 0
 
+
+# --- commands -----------------------------------------------------------------------------------
 
 def keep(project, side):
     if side not in ("mine", "theirs"):
         die("srcsync keep PROJECT mine|theirs")
-    config = Config()
-    held = lock()
-    remote = Remote(config)
-    found = scan_all(config, [project])
-    if found.broken:
-        die(found.broken[project])
-    # prefer, not force: only what both sides changed is decided; the rest still crosses as usual.
-    write_profile("srcsync-keep", config, remote, [project], found,
-                  ["prefer = " + (config.root if side == "mine" else config.remote_root)])
-    result = run_unison("srcsync-keep")
-    if result.code >= 2:
-        return gave_up(result)
-    save_indexes(config.root, indexes_in(config.root, found.repos), skip=result.conflicts)
-    winner = "this machine" if side == "mine" else "the remote"
-    say(f"{project}: {winner} wins. {len(result.to_remote)} to remote, {len(result.from_remote)} from remote, "
-        f"{len(result.conflicts)} still in conflict")
-    for problem in result.problems:
-        say(problem)
-    held.close()
-    return result.code
+    projects = read_projects()
+    if "*" not in projects and not any(project == p or project.startswith(p + "/") for p in projects):
+        die(f"{project} isn't synced here. This machine syncs: {', '.join(projects) or 'nothing'}")
+    say(f"{project}: {'this machine' if side == 'mine' else 'the remote'} wins what both changed")
+    return sync([project], Options(winner=side, yes=True))
 
 
 def add(names):
     config = Config()
-    projects = read_projects()
-    known = load_known()
-    remote = Remote(config)
+    lock()
     names = [n.strip("/") for n in names]
-    on_remote = remote.existing(names)
-    code = 0
+    on_remote = Remote(config).existing(names)
+    projects, known = read_projects(), load_known()
     for name in names:
-        local = os.path.lexists(os.path.join(config.root, name))
-        if not local and name not in on_remote:
+        if not os.path.lexists(os.path.join(config.root, name)) and name not in on_remote:
             say(f"{name}: neither here nor on remote")
             continue
         if name not in projects and "*" not in projects:
             projects.append(name)
-        if name in known and local != (name in on_remote):
-            # Unison remembers it on both sides and would take the missing one for a deletion.
-            held = lock()
-            found = scan_all(config, [name])
-            if found.broken:
-                die(found.broken[name])
-            write_profile("srcsync-add", config, remote, [name], found,
-                          ["force = " + (config.root if local else config.remote_root), "confirmbigdel = false"])
-            result = run_unison("srcsync-add")
-            held.close()
-            if result.code >= 2:
-                code = gave_up(result)
-                continue
-            save_indexes(config.root, indexes_in(config.root, found.repos + repos_in(config.root, result.from_remote)), skip=result.conflicts)
-            where = "to remote" if local else "from remote"
-            say(f"{name}: copied {where} ({len(result.to_remote) + len(result.from_remote)} items)")
-        else:
-            say(f"{name}: added, `srcsync` brings it over")
+        known.discard(name)  # the next run treats it as new: a side without it gets a copy
+        say(f"{name}: added, `srcsync` brings it over")
     write_projects(projects)
-    return code
+    save_known(known)
+    return 0
 
 
 def rm(names):
-    # What was synced stays known: Unison remembers it too, and would take files deleted later for a deletion.
     projects = read_projects()
     for name in (n.strip("/") for n in names):
         if name in projects:
@@ -1060,10 +1065,10 @@ def why(arguments):
 
 
 def main(argv):
-    flags = {"-i", "-q", "-n", "-v", "-y", "--yes", "--fresh", "--mine-wins", "sync"}
-    if set(argv) <= flags:
-        return sync(interactive="-i" in argv, quiet="-q" in argv, fresh="--fresh" in argv, dry="-n" in argv,
-                    mine_wins="--mine-wins" in argv, verbose="-v" in argv, yes="-y" in argv or "--yes" in argv)
+    flags = {"-i": "interactive", "-q": "quiet", "-n": "dry", "-v": "verbose", "-y": "yes", "--yes": "yes", "--fresh": "fresh",
+             "--mine-wins": "mine_wins"}
+    if set(argv) <= set(flags):
+        return sync(read_projects(), Options(**{flags[a]: True for a in argv}))
     command, rest = argv[0], argv[1:]
     if command == "ls":
         return ls()

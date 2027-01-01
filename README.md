@@ -73,7 +73,7 @@ srcsync
 | `srcsync keep PROJECT mine\|theirs` | After a conflict: one side wins for what both changed. |
 | `srcsync --mine-wins` | For a first sync against an existing copy, see [below](#the-first-sync-and-starting-over). |
 | `srcsync --fresh` | Sync without Unison's memory of the last sync. |
-| `srcsync -i` | Hand the terminal to Unison, which asks about every conflict. |
+| `srcsync -i` | Ask about every conflict: mine, theirs, skip, or show the difference. |
 
 ## What is synced
 

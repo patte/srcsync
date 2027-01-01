@@ -1,6 +1,7 @@
 """The machines the scenarios run on (see run.sh), and what the scenarios share."""
 import difflib
 import os
+import re
 import shlex
 import subprocess
 
@@ -32,6 +33,18 @@ def must(container, script, user=None):
 
 def sync(container, arguments=""):
     return sh(container, "cd ~ && srcsync " + arguments)
+
+
+def screen(text):
+    """What a person sees: without the codes that redraw the progress line."""
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def terminal(container, command, *answers):
+    """A command at a terminal, with someone who types these answers. -> (exit code, what they see)"""
+    feed = f"printf '%s\\n' {' '.join(shlex.quote(a) for a in answers)} | " if answers else ""
+    code, out = sh(container, f"cd ~ && {feed}timeout 60 script -qec {shlex.quote(command)} /dev/null")
+    return code, screen(out)
 
 
 def check(name, ok, detail=""):
@@ -102,7 +115,7 @@ def fresh():
     slow(A, None)
     for c in (A, B):
         must(c, f"rm -rf ~/src {STATE} ~/.config/srcsync/projects && mkdir ~/src; "
-                "git config --global --unset core.checkStat; git config --global --unset core.trustctime; true")
+                "sed -i -E '/^(never|always|gitignore) *=/d' ~/.config/srcsync/config; git config --global --unset core.checkStat; git config --global --unset core.trustctime; true")
     must(HUB, "find /src /home/srcsync/.unison -mindepth 1 -delete")
 
 

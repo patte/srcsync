@@ -1,6 +1,5 @@
 """The run itself: one at a time, one login, progress, the question, and what can go wrong."""
 import re
-import shlex
 import subprocess
 import time
 
@@ -18,11 +17,13 @@ from rig import (
     look,
     must,
     restart_hub,
+    screen,
     settle,
     sh,
     slow,
     staged,
     sync,
+    terminal,
     tree,
 )
 from scenarios import scenario
@@ -81,7 +82,7 @@ def one_login():
     one("`srcsync ls`", B, "srcsync ls")
     one("`srcsync add` of a new project", B, "srcsync add proj2")
     must(B, "srcsync && rm -rf ~/src/proj2")
-    one("`srcsync add` that copies a project back", B, "srcsync add proj2", "copied from remote")
+    one("`srcsync add` that copies a project back", B, "srcsync add proj2", "brings it over")
 
     # The one connection is closed again, also when the run is cut short.
     sessions = "grep -l 'sshd-sessio[n]' /proc/[0-9]*/cmdline | wc -l"
@@ -136,12 +137,6 @@ def progress():
 @scenario
 def at_a_terminal():
     """A person at a terminal sees the plan and is asked; a script is not."""
-    def terminal(container, command, answer=None):
-        feed = "printf '{}\\n' {} | ".format("%s", answer) if answer else ""
-        code, out = sh(container, f"cd ~ && {feed}timeout 120 script -qec {shlex.quote(command)} /dev/null")
-        # What a person sees: without the codes that redraw the progress line.
-        return code, re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r\n", "\n").replace("\r", "\n")
-
     baseline()
     must(A, "echo 'edit on a' >> ~/src/proj1/file1.txt && rm ~/src/proj1/file2.txt")
     hub_before = tree(HUB, "proj1")
@@ -169,7 +164,8 @@ def at_a_terminal():
     check("a deletion coming from the remote says where it will happen",
           re.search(r"^from remote\n  proj1\s+1\s+\(1 deletion here\)\n      proj1/sub/data.txt   \(will be deleted here\)$", out, re.MULTILINE), out)
     code, out = sync(A, "-v")
-    check("and after the run that it did", code == 0 and "      proj1/sub/data.txt   (deleted here)" in out, out)
+    check("a run says the same before it does it", code == 0 and "      proj1/sub/data.txt   (will be deleted here)" in out
+          and sh(A, "test -e ~/src/proj1/sub/data.txt")[0] != 0, out)
 
     # Two sides changed the same file: shown in the plan, nothing to confirm.
     must(B, "srcsync && echo 'b' >> ~/src/proj1/file3.txt && srcsync")
@@ -187,23 +183,92 @@ def at_a_terminal():
 
 
 @scenario
-def failed_run_is_no_sync():
-    """A failed run synced nothing, so it may not count as "the last sync" for git's index."""
+def question_left_open():
+    """What was shown is what happens, however long the answer takes."""
+    def meanwhile(container, action, answer="y"):
+        """The answer comes after the action."""
+        typing = f"(for i in $(seq 100); do test -e /tmp/go && break; sleep 0.1; done; echo {answer})"
+        run = subprocess.Popen(["docker", "exec", container, "bash", "-c", f"cd; {typing} | timeout 40 script -qefc srcsync /tmp/said"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        must(container, "for i in $(seq 100); do grep -q 'go ahead' /tmp/said 2>/dev/null && exit; sleep 0.1; done; cat /tmp/said; exit 1")
+        action()
+        must(container, "touch /tmp/go")
+        out = screen(run.communicate()[0].decode("utf-8", "replace"))
+        must(container, "rm -f /tmp/go /tmp/said")
+        return run.returncode, out
+
+    baseline()
+    must(B, "srcsync add proj2 && srcsync && srcsync")
+    must(A, "echo 'from a' >> ~/src/proj1/file1.txt")
+    code, out = meanwhile(A, lambda: must(B, "rm ~/src/proj2/two.txt && srcsync"))
+    check("b deletes a file and syncs meanwhile: not part of a's run", code == 0 and re.search(r"^to remote\n  proj1\s+1$", out, re.MULTILINE) and "1 transferred" in out
+          and sh(A, "test -e ~/src/proj2/two.txt")[0] == 0, out)
+    code, out = sync(A, "-n")
+    check("the next one shows it", "1 deletion here" in out, out)
+    code, out = meanwhile(A, lambda: must(A, "echo precious > ~/src/proj2/two.txt"))
+    check("a file that the plan deletes is edited meanwhile: it stays, and the run says so", code == 2 and "failed: proj2/two.txt" in out
+          and must(A, "cat ~/src/proj2/two.txt") == "precious\n", out)
+
+    # The connection breaks: a failed run synced nothing, so it may not count as "the last sync" for git's index.
     baseline()
     check("setup: looking rewrote b's index", look(B))
     must(B, "srcsync")
     must(A, STAGE)
     want = staged(A)
-    must(HUB, "find /src/proj2 -mindepth 1 -delete")
+    code, out = meanwhile(A, restart_hub)
+    check("the hub goes away meanwhile: the run fails and says why", code > 1 and "Unison gave up" in out and "Lost connection" in out, out)
     code, out = sync(A)
-    check("a staged in proj1 and proj2 was emptied on the hub: the run fails", code in (2, 3) and "completely emptied" in out, out)
-    must(HUB, "rmdir /src/proj2")
-    must(A, "srcsync add proj2")
-    code, out = sync(A)
-    check("after the repair a's run exits 0", code == 0, out)
-    check("what a staged before the failed run is still staged", staged(A) == want, staged(A))
+    check("the next run exits 0, what a staged is still staged", code == 0 and staged(A) == want, out + staged(A))
     settle()
     check("and is staged on b too", staged(B) == want, staged(B))
+
+
+@scenario
+def unknown_question():
+    """A question srcsync doesn't know ends the run: an answer could do anything."""
+    baseline()
+    must(A, r"""mkdir -p ~/fake && cat > ~/fake/unison <<'END'
+#!/bin/bash
+echo "Looking for changes"
+printf 'Shall I delete everything? [] '
+read -r -n 1 answer; echo "$answer" > ~/fake/answer
+echo; exit 3
+END
+chmod +x ~/fake/unison""")
+    code, out = sh(A, "cd ~ && PATH=~/fake:$PATH timeout 20 srcsync")
+    check("it answers q and shows the question", code > 1 and must(A, "cat ~/fake/answer").strip() == "q" and "srcsync doesn't know: Shall I delete everything?" in out, out)
+
+
+@scenario
+def many_conflicts():
+    """Each conflict is a question to answer. Thousands of them may not take minutes."""
+    baseline()
+    for c, text in ((A, "a"), (B, "b, longer")):
+        must(c, f"mkdir -p ~/src/many && cd ~/src/many && for i in $(seq 2000); do echo '{text}' > f$i; done; echo many > ~/.config/srcsync/projects")
+    must(A, "srcsync")
+    started = time.time()
+    code, out = sync(B)
+    took = time.time() - started
+    check(f"2000 conflicts on a first sync: {took:.1f} s", code == 1 and "2000 skipped" in out and took < 15, out[-600:])
+    code, out = sh(B, "srcsync keep many theirs")
+    check("and all of them are settled by one `keep`", code == 0 and "2000 transferred" in out and not differ("many", containers=(B, HUB)), out[-600:])
+
+
+@scenario
+def one_file_fails():
+    """A file that can't be replaced fails alone: the rest arrives, and counts as synced."""
+    baseline()
+    must(B, "srcsync add proj2 && srcsync && srcsync")
+    must(B, "cd ~/src/proj1 && cp -p file2.txt /tmp/stamp && printf 'CONTENT 2\n' > file2.txt && touch -r /tmp/stamp file2.txt")
+    must(A, "echo 'from a' >> ~/src/proj1/file2.txt && cd ~/src/proj2 && echo 'from a' >> two.txt && git add two.txt && srcsync")
+    code, out = sync(B)
+    check("exit 2, with the count and the file, and without \"gave up\"", code == 2 and re.search(r"done in \d+ s: \d+ transferred, 0 skipped, 1 failed", out)
+          and "failed: proj1/file2.txt" in out and "gave up" not in out, out)
+    check("proj2 arrived", staged(B, "proj2") == staged(A, "proj2") and "from a" in must(B, "cat ~/src/proj2/two.txt"), out)
+    check("setup: looking rewrote b's index", look(B, "proj2"))
+    must(A, "cd ~/src/proj2 && git restore --staged two.txt && srcsync")
+    code, out = sync(B)
+    check("its index counts as of that run: b only looked, a's is taken", "proj2: git's index was only looked at here" in out and not staged(B, "proj2").strip(), out)
 
 
 @scenario

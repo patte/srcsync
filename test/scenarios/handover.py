@@ -182,7 +182,7 @@ def awkward_names():
     check("a conflict in such files is listed by its full name",
           code == 1 and (f"  {ODD}/my docs/read me.txt\n") in out and (f"  {ODD}/star*name.txt\n") in out, out)
     code, out = sh(B, f"srcsync keep {q} mine")
-    check("`keep` works on the name", code == 0 and "2 to remote" in out and "b edit" in must(HUB, f"cat /src/{q}/star\\*name.txt"), out)
+    check("`keep` works on the name", code == 0 and "2 transferred" in out and "b edit" in must(HUB, f"cat /src/{q}/star\\*name.txt"), out)
     settle("a, b and the hub agree on what travels", paths=tuple(ODD + "/" + p for p in NAMES_ON_HUB if not any(o.startswith(p + "/") for o in NAMES_ON_HUB)))
 
 
