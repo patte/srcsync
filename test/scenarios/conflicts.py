@@ -16,7 +16,7 @@ def same_file_changed():
     check("a syncs its edit, exit 0", code == 0, out)
     code, out = sync(B)
     check("b: exit 1", code == 1, out)
-    check("b: the file is listed, with the way out", re.search(r"left alone:\n\s+proj1/file2\.txt\n\s+-> srcsync keep proj1 mine\|theirs", out), out)
+    check("b: the file is listed, with the way out", "\nchanged here and on the remote\n  proj1/file2.txt\n\n  commands" in out and "srcsync keep proj1 mine " in out and "srcsync keep proj1 theirs " in out, out)
     check("neither side is overwritten", must(B, "cat ~/src/proj1/file2.txt") == text_b and must(HUB, "cat /src/proj1/file2.txt") == text_a
           and must(A, "cat ~/src/proj1/file2.txt") == text_a)
     code, again = sync(B)
@@ -61,9 +61,9 @@ def decided_by_hand():
           and out.count("proj1/file1.txt changed on both") == 2, out)
     check("mine, theirs and skip do what they say", "b, longer" in must(HUB, "cat /src/proj1/file1.txt") and must(B, "tail -1 ~/src/proj1/file2.txt") == "from a\n"
           and must(B, "tail -1 ~/src/proj1/file3.txt") == "from b, longer\n" and must(HUB, "tail -1 /src/proj1/file3.txt") == "from a\n", out)
-    check("what was skipped is listed, exit 1", code == 1 and "left alone" in out and "proj1/file3.txt" in out.split("left alone")[1] and "git's own state (1 files)" in out, out)
+    check("what was skipped is listed, exit 1", code == 1 and "proj1/file3.txt" in out.split("changed here and on the remote")[1] and "git's own state (1 files)" in out, out)
     code, out = sync(B)
-    check("the next run still shows both and leaves b's index alone", code == 1 and "proj1/file3.txt" in out and "proj1: git's own state (1 files)" in out
+    check("the next run still shows both and leaves b's index alone", code == 1 and "proj1/file3.txt" in out and "proj1   git's own state (1 files)" in out
           and staged(B) == want, out + staged(B))
     code, out = terminal(B, "srcsync -i", "s", "t", "n")
     check("n at the end: nothing changed", code == 1 and "nothing changed" in out and must(B, "tail -1 ~/src/proj1/file3.txt") == "from b, longer\n", out)
@@ -103,7 +103,7 @@ def both_committed():
     code, out = sync(B)
     check("b: exit 1", code == 1, out)
     check("b: reported as git's own state, with the way out",
-          re.search(r"proj1: git's own state \(\d+ files\)", out) and "-> srcsync keep proj1 mine|theirs" in out, out)
+          re.search(r"^  proj1   git's own state \(\d+ files\)", out, re.MULTILINE) and "srcsync keep proj1 mine " in out, out)
     check("each keeps its own branch", must(B, "cd ~/src/proj1 && git rev-parse main").strip() == head_b
           and must(HUB, "cat /src/proj1/.git/refs/heads/main").strip() == head_a and must(A, "cd ~/src/proj1 && git rev-parse main").strip() == head_a)
     code, out = sync(A)
@@ -133,8 +133,8 @@ def in_a_nested_project():
     must(A, "cd ~/src/group/g/inner && echo 'from a' >> f.txt && git commit -q -am a && srcsync")
     must(B, "cd ~/src/group/g/inner && echo 'from b, longer' >> f.txt && git commit -q -am b")
     code, out = sync(B)
-    check("both committed there: the way out names the path b picked", code == 1 and "-> srcsync keep group/g/inner mine|theirs" in out
-          and "\n  group/g/inner/f.txt\n" in out and "group/g/inner: git's own state" in out, out)
+    check("both committed there: the way out names the path b picked", code == 1 and "srcsync keep group/g/inner mine " in out
+          and "\n  group/g/inner/f.txt\n" in out and "\n  group/g/inner   git's own state" in out, out)
     code, out = sh(B, "srcsync keep group/g/inner theirs && srcsync")
     check("`keep group/g/inner theirs`: a's commit, next run exits 0, nothing else of group came along",
           code == 0 and must(B, "cd ~/src/group/g/inner && git log -1") == must(A, "cd ~/src/group/g/inner && git log -1")

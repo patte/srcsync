@@ -1,4 +1,6 @@
 """The run itself: one at a time, one login, progress, the question, and what can go wrong."""
+import difflib
+import os
 import re
 import subprocess
 import time
@@ -7,6 +9,7 @@ from rig import (
     HUB,
     STAGE,
     STATE,
+    TOP,
     A,
     B,
     baseline,
@@ -82,7 +85,7 @@ def one_login():
     must(A, "echo 'a edit' >> ~/src/proj1/file2.txt")
     must(B, "echo 'b edit, longer' >> ~/src/proj1/file2.txt")
     one("a's run", A, "srcsync")
-    one("a run that ends in a conflict", B, "srcsync", "left alone")
+    one("a run that ends in a conflict", B, "srcsync", "changed here and on the remote")
     one("`srcsync keep`", B, "srcsync keep proj1 mine", "this machine wins")
     one("`srcsync ls`", B, "srcsync ls")
     one("`srcsync track` of a new project", B, "srcsync track proj2")
@@ -176,7 +179,7 @@ def at_a_terminal():
     must(B, "srcsync && echo 'b' >> ~/src/proj1/file3.txt && srcsync")
     must(A, "echo 'a' >> ~/src/proj1/file3.txt")
     code, out = terminal(A, "srcsync")
-    check("only a conflict: listed, no question, exit 1", code == 1 and "changed on both machines, left alone" in out and "proj1/file3.txt" in out
+    check("only a conflict: listed, no question, exit 1", code == 1 and "\nchanged here and on the remote\n  proj1/file3.txt\n" in out
           and "go ahead" not in out, out)
 
     # A machine without Unison's memory, and the same files as the remote: the run goes through unasked.
@@ -277,6 +280,78 @@ def many_conflicts():
     check("and all of them are settled by one `keep`", code == 0 and "2000 transferred" in out and not differ("many", containers=(B, HUB)), out[-600:])
 
 
+EVERYTHING = """remote: connecting
+7 projects, 4 paths ignored (N s)
+
+to remote
+  proj1       1
+  proj2       1
+
+newly ignored
+  proj1/debug.log   (*.log)
+  proj1/dist
+
+deleted here, still on the remote
+  lost1
+  lost2
+
+  commands                  here             on the remote
+    (do nothing)            stays deleted    stays, shown again next time
+    srcsync track NAME      copied back      stays
+    srcsync untrack NAME    stays deleted    stays, not shown again
+    srcsync delete NAME     stays deleted    deleted for good
+
+deleted on the remote, still here
+  photos
+
+  commands                  here                      on the remote
+    (do nothing)            stays, shown again        stays deleted
+    srcsync track NAME      stays                     copied back
+    srcsync untrack NAME    stays, not shown again    stays deleted
+    rm -r ~/src/NAME        deleted                   stays deleted
+
+changed here and on the remote
+  proj1/file3.txt
+
+  commands                       here                  on the remote
+    (do nothing)                 stays, shown again    stays
+    srcsync keep proj1 mine      stays                 replaced by yours
+    srcsync keep proj1 theirs    replaced by theirs    stays
+
+done in N s: 2 transferred, 1 skipped, 0 failed
+"""
+ONLY_THERE = """
+only on the remote
+  theirs
+
+  commands                  here                         on the remote
+    (do nothing)            copied by a plain srcsync    stays
+    srcsync untrack NAME    not copied                   stays
+
+"""
+
+
+@scenario
+def what_it_says():
+    """Word for word: a heading, one thing per line, what each command does on which side. The README shows the same."""
+    baseline()
+    must(A, "cd ~/src && for p in lost1 lost2 photos; do mkdir $p && echo 1 > $p/f; done && srcsync")
+    must(B, "echo b >> ~/src/proj1/file3.txt && srcsync")
+    must(HUB, "rm -r /src/photos")
+    must(A, "cd ~/src && rm -r lost1 lost2 && echo 'a, longer' >> proj1/file3.txt && echo 2 >> proj2/two.txt && cd proj1 && printf '*.log\\ndist/\\nnode_modules/\\n' > .gitignore "
+            "&& mkdir dist node_modules && touch dist/x node_modules/x debug.log other.log")
+    code, out = sync(A)
+    said = re.sub(r"\d+(\.\d)? s\b", "N s", out)
+    diff = "\n".join(difflib.unified_diff(EVERYTHING.replace("7 projects", "N projects").splitlines(), re.sub(r"^\d+ projects", "N projects", said, flags=re.MULTILINE).splitlines(), "expected", "said", lineterm=""))
+    check("every kind of thing at once, exit 1", code == 1 and not diff, diff)
+    must(HUB, "mkdir /src/theirs && echo 1 > /src/theirs/f && chown -R srcsync: /src/theirs")
+    code, out = terminal(A, "srcsync --mine-wins", "n")
+    check("with --mine-wins: what only the remote has, then the question on its own", ONLY_THERE in out and "\n\ngo ahead? [y/N]" in out, out)
+    with open(os.path.join(TOP, "README.md")) as f:
+        examples = [block for block in re.split(r"^```.*\n", f.read(), flags=re.MULTILINE)[1::2] if "on the remote" in block]
+    check("the README's examples are what it says", len(examples) == 2 and all(e.strip() in EVERYTHING for e in examples), examples)
+
+
 @scenario
 def one_file_fails():
     """A file that can't be replaced fails alone: the rest arrives, and counts as synced."""
@@ -291,7 +366,7 @@ def one_file_fails():
     check("setup: looking rewrote b's index", look(B, "proj2"))
     must(A, "cd ~/src/proj2 && git restore --staged two.txt && srcsync")
     code, out = sync(B)
-    check("its index counts as of that run: b only looked, a's is taken", "proj2: git's index was only looked at here" in out and not staged(B, "proj2").strip(), out)
+    check("its index counts as of that run: b only looked, a's is taken", "proj2   only looked at here" in out and not staged(B, "proj2").strip(), out)
 
 
 @scenario
@@ -309,7 +384,7 @@ def rewrite_unison_cannot_see():
     check("b's version is still there", must(B, "cat ~/src/proj1/file2.txt") == "CONTENT 2\n")
     must(B, "touch ~/src/proj1/file2.txt")
     code, out = sync(B)
-    check("after a touch it is an ordinary conflict with a way out", code == 1 and re.search(r"left alone:\n\s+proj1/file2\.txt\n", out), out)
+    check("after a touch it is an ordinary conflict with a way out", code == 1 and "\nchanged here and on the remote\n  proj1/file2.txt\n" in out and "srcsync keep proj1 mine " in out, out)
 
 
 @scenario
@@ -341,7 +416,7 @@ def unreadable_files():
     check("a new project with an unreadable file is in the plan and arrives without it", re.search(r"^to remote\n  newone +1\n  proj1 +1$", out, re.MULTILINE)
           and must(HUB, "cd /src/newone && find . -type f") == "./f\n" and "newone: not all of it can be read" in out, out)
     check("the others are named with the reason, exit 1", code == 1 and "gave up" not in out and out.count("Permission denied") == 2
-          and re.search(r"^skipped: proj1/secret \(.*Permission denied\)$", out, re.MULTILINE) and "done in" in out and " 2 skipped, 0 failed" in out, out)
+          and re.search(r"^  skipped: proj1/secret \(.*Permission denied\)$", out, re.MULTILINE) and "done in" in out and " 2 skipped, 0 failed" in out, out)
     check("the rest of proj1 synced", "5" in must(HUB, "tail -1 /src/proj1/file1.txt"))
     code, out = sync(A)
     check("the next run names the file in the new project too", code == 1 and "skipped: newone/secret (" in out and "deleted" not in out, out)
@@ -375,6 +450,6 @@ def emptied_here():
     must(B, "srcsync track grp/inner keep && srcsync")
     must(B, "find ~/src/keep -mindepth 1 -delete")
     code, out = sync(B)
-    check("an emptied folder: left alone with a note, the hub keeps it", code == 1 and "deleted here, the remote keeps its copy: keep\n" in out and tree(HUB, "keep") != "" and "keep/src/x.txt" in hub_files("keep"), out)
+    check("an emptied folder: left alone with a note, the hub keeps it", code == 1 and "\ndeleted here, still on the remote\n  keep\n" in out and tree(HUB, "keep") != "" and "keep/src/x.txt" in hub_files("keep"), out)
     code, out = sh(B, "rmdir ~/src/keep; srcsync track keep && srcsync")
     check("add brings it back", code == 0 and not differ("keep", containers=(B, HUB)), out)

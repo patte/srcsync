@@ -551,9 +551,6 @@ def merged(scans):
     found = Scan()
     for one in scans:
         found.add(one)
-    for folder in found.plain:
-        say(f"{folder}: git can't read this worktree or submodule here (its repo is named by a path of another "
-            "machine). Synced as a plain folder.")
     return found
 
 
@@ -838,23 +835,37 @@ def gave_up(plan):
 
 # --- what a run says ------------------------------------------------------------------------------
 
-def report(title, paths, projects, marks, verbose):
-    """A heading, then one line per project: how many items, and what is special about them.
-    marks: (words for one, words for many, words behind a single file, the paths they are for)."""
-    if not paths:
+def section(title, lines, commands=()):
+    """Everything a run has to say looks like this: a heading, one thing per line, and what can be done about it.
+    commands: (command, what it does here, what it does on the remote)"""
+    if not lines:
         return
-    groups = {}
+    say("\n" + title)
+    for line in lines:
+        say("  " + line)
+    if commands:
+        rows = [("commands", "here", "on the remote"), *(("  " + command, *effects) for command, *effects in commands)]
+        widths = [max(map(len, column)) + 4 for column in zip(*rows)]
+        say()
+        for row in rows:
+            say("  " + "".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+
+
+def report(title, paths, projects, marks, verbose):
+    """One line per project: how many items, and what is special about them.
+    marks: (words for one, words for many, words behind a single file, the paths they are for)."""
+    groups, lines = {}, []
     for p in paths:
         groups.setdefault(project_of(p, projects), []).append(p)
-    width = max(len(name) for name in groups)
-    say(title)
+    width = max(map(len, groups), default=0)
     for name, items in sorted(groups.items()):
         counts = [(sum(p in which for p in items), one, many) for one, many, _, which in marks]
         extra = ", ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts if n)
-        say(f"  {name:<{width}}  {len(items):>6}" + (f"   ({extra})" if extra else ""))
+        lines.append(f"{name:<{width}}  {len(items):>6}" + (f"   ({extra})" if extra else ""))
         for p in sorted(items) if verbose else ():
             mark = next((words for _, _, words, which in marks if p in which), "")
-            say(f"      {p}" + (f"   ({mark})" if mark else ""))
+            lines.append(f"    {p}" + (f"   ({mark})" if mark else ""))
+    section(title, lines)
 
 
 def newer_on_remote(config, remote, paths):
@@ -867,49 +878,78 @@ def newer_on_remote(config, remote, paths):
     return found
 
 
+def first_lines(lines, limit, rest):
+    return lines if len(lines) <= limit else [*lines[:limit], f"and {len(lines) - limit} more{rest}"]
+
+
 def show_plan(plan, paths, settled, newer, verbose):
-    """What a run is going to do: one project per line, then whatever needs a word."""
+    """What a run is going to do."""
     def deletions(where):
         return f"deletion {where}", f"deletions {where}", f"will be deleted {where}", plan.deletes
     report("to remote", plan.to_remote, paths, [deletions("on remote"), ("newer on remote",) * 3 + (newer,)], verbose)
     report("from remote", plan.from_remote, paths, [deletions("here")], verbose)
-    if newer and not verbose:
-        say("newer on remote than here, and --mine-wins replaces them:")
-        for p, (here, there) in sorted(newer.items())[:15]:
-            say(f"  {p}   (here {here}, remote {there})")
-        if len(newer) > 15:
-            say(f"  and {len(newer) - 15} more: add -v to list every file")
-    for path, winner in sorted(settled.items()):
-        where, whose = ("here", "the remote's") if winner == "theirs" else ("on the other machine", "this machine's")
-        say(f"{path.split('/.git/')[0]}: git's index was only looked at {where}, {whose} wins")
-    if plan.conflicts:
-        show_conflicts(plan.conflicts, paths)
+    if not verbose:
+        section("newer on the remote, replaced because of --mine-wins",
+                first_lines([f"{p}   (here {here}, remote {there})" for p, (here, there) in sorted(newer.items())], 15, ": add -v to list every file"))
+    wins = {"theirs": "only looked at here, the remote's is taken", "mine": "only looked at on the other machine, this one's is taken"}
+    section("git's index changed on both sides", [f"{path.split('/.git/')[0]}   {wins[winner]}" for path, winner in sorted(settled.items())])
 
 
 def show_conflicts(conflicts, paths):
-    say("changed on both machines, left alone:")
-    for top in sorted({project_of(c, paths) for c in conflicts}):
-        mine = [c for c in conflicts if project_of(c, paths) == top]
-        git = sum(1 for c in mine if "/.git/" in c)
-        for c in [c for c in mine if "/.git/" not in c][:10]:
-            say("  " + c)
+    groups, lines = {}, []
+    for c in sorted(conflicts):
+        groups.setdefault(project_of(c, paths), []).append(c)
+    for name, items in groups.items():
+        git = sum("/.git/" in c for c in items)
+        lines += first_lines([c for c in items if "/.git/" not in c], 10, f" in {name}")
         if git:
-            say(f"  {top}: git's own state ({git} files): both machines committed, switched or staged")
-        say(f"  -> srcsync keep {top} mine|theirs")
+            lines.append(f"{name}   git's own state ({git} files): both machines committed, switched or staged")
+    name = next(iter(groups)) if len(groups) == 1 else "NAME"
+    section("changed here and on the remote", lines, [
+        ("(do nothing)", "stays, shown again", "stays"),
+        (f"srcsync keep {name} mine", "stays", "replaced by yours"),
+        (f"srcsync keep {name} theirs", "replaced by theirs", "stays")])
 
 
-def show_new_rules(ignored, seen):
-    """A rule met for the first time is shown once, a new file under a known rule is not."""
-    fresh = {}
+def show_left_out(config, picked):
+    """The projects that don't take part, and the ways out."""
+    section("synced as plain folders: worktrees and submodules whose repo git can't find here", sorted(picked.found.plain))
+    section("deleted here, still on the remote", picked.deleted_here, [
+        ("(do nothing)", "stays deleted", "stays, shown again next time"),
+        ("srcsync track NAME", "copied back", "stays"),
+        ("srcsync untrack NAME", "stays deleted", "stays, not shown again"),
+        ("srcsync delete NAME", "stays deleted", "deleted for good")])
+    section("deleted on the remote, still here", picked.deleted_there, [
+        ("(do nothing)", "stays, shown again", "stays deleted"),
+        ("srcsync track NAME", "stays", "copied back"),
+        ("srcsync untrack NAME", "stays, not shown again", "stays deleted"),
+        (f"rm -r {config.root.replace(os.path.expanduser('~'), '~', 1)}/NAME", "deleted", "stays deleted")])
+    # Only what is here is made the same on the remote: a project the remote alone has may be another machine's.
+    section("only on the remote", picked.only_there, [
+        ("(do nothing)", "copied by a plain srcsync", "stays"),
+        ("srcsync untrack NAME", "not copied", "stays")])
+    section("nothing to sync, neither here nor on the remote", [f"{p}   `srcsync untrack {p}` takes it off this machine's list" for p in picked.nowhere])
+    section("left out this time", [f"{p}   {reason}" for p, reason in sorted(picked.broken.items())])
+
+
+def rules_met(config, ignored):
+    """-> {rule: the first path it holds back}, without what is never synced anyway."""
+    met = {}
     for path, rule in sorted(ignored.items()):
+        if not config.never(os.path.basename(path)):
+            met.setdefault(rule, path)
+    return met
+
+
+def show_new_rules(met, seen):
+    """A rule met for the first time is shown once, by the path it holds back. A new file under a known rule is not."""
+    lines = []
+    for rule, path in met.items():
+        pattern = rule.split(": ", 1)[-1]
+        says_more = pattern.strip("/").split("/")[-1] != os.path.basename(path) and pattern != "?"
         if rule not in seen:
-            fresh.setdefault(rule, path)
-    if fresh:
-        say(f"newly ignored (`srcsync why PATH` explains; a `!pattern` line in {IGNORE_FILE} syncs it anyway):")
-    for rule, path in list(fresh.items())[:12]:
-        say(f"  {path}  ({rule})")
-    if len(fresh) > 12:
-        say(f"  and {len(fresh) - 12} more: `srcsync ignores`")
+            lines.append(path + (f"   ({pattern})" if says_more else ""))
+    section("newly ignored", first_lines(lines, 12, ": `srcsync ignores`"))
 
 
 def ask(question):
@@ -940,8 +980,13 @@ class Picked:
     deleted_here: list = field(default_factory=list)  # synced before, and now only the other side has it
     deleted_there: list = field(default_factory=list)
     gone: set = field(default_factory=set)  # synced before, and now neither side has it
-    notes: list = field(default_factory=list)  # about what doesn't take part
+    only_there: list = field(default_factory=list)  # left alone by --mine-wins
+    nowhere: list = field(default_factory=list)  # on the list, but neither side has it
+    broken: dict = field(default_factory=dict)  # project -> why it can't be synced
     found: Scan = field(default_factory=Scan)
+
+    def complete(self):
+        return not (self.deleted_here or self.deleted_there or self.only_there or self.nowhere or self.broken)
 
 
 def pick(config, remote, projects, only, known, mine_wins):
@@ -956,39 +1001,25 @@ def pick(config, remote, projects, only, known, mine_wins):
     here_now, there_now = on_sides(config, remote, everything, scans)
     wanted += sorted(above & (here_now | there_now))
     picked.gone = known - here_now - there_now
-    only_there = []
     for p in wanted:
         here, there = p in here_now, p in there_now
         if here and there:
             picked.paths.append(p)
         elif not here and not there:
             if p == only or p in projects.names:
-                picked.notes.append(f"{p}: nothing to sync, neither here nor on remote. `srcsync untrack {p}` takes it off this machine's list.")
+                picked.nowhere.append(p)
         elif p in known:
             (picked.deleted_there if here else picked.deleted_here).append(p)
         elif there and mine_wins:
-            only_there.append(p)
+            picked.only_there.append(p)
         else:
             picked.paths.append(p)
             picked.one_sided[p] = config.root if here else config.remote_root
-    if picked.deleted_here:
-        picked.notes.append(f"""deleted here, the remote keeps its copy: {', '.join(picked.deleted_here)}
-  srcsync delete NAME   delete it on the remote too
-  srcsync untrack NAME  keep it there, stop mentioning it here
-  srcsync track NAME    get it back""")
-    if picked.deleted_there:
-        picked.notes.append(f"""deleted on the remote, still here: {', '.join(picked.deleted_there)}
-  srcsync track NAME    put it back on the remote
-  srcsync untrack NAME  keep it here only
-  or delete the folder here too""")
-    if only_there:
-        # Only what is here is made the same on the remote: a project the remote alone has may be another machine's.
-        picked.notes.append("only on remote: --mine-wins leaves it alone, a plain run would copy it here\n  " + "\n  ".join(only_there))
     picked.found = merged(scans[p] for p in picked.paths)
-    for p, reason in picked.found.broken.items():
+    picked.broken = picked.found.broken
+    for p in picked.broken:
         picked.paths.remove(p)
         picked.one_sided.pop(p, None)
-        picked.notes.append(f"{p}: left out, {reason}")
     return picked
 
 
@@ -1021,11 +1052,12 @@ def sync(options, only=None):
     started = time.time()
     picked = pick(config, remote, projects, only, synced_before, options.mine_wins)
     if not picked.paths:
-        for note in picked.notes:
-            say("  " + note)
+        show_left_out(config, picked)
+        say()
         die("nothing to sync", 1)
     say(f"{len(picked.paths)} projects, {len(picked.found.ignored)} paths ignored ({time.time() - started:.1f} s)")
     write_profile(config, remote, picked, options.mine_wins)
+    met = rules_met(config, picked.found.ignored)
     settled = {}  # git indexes that were only looked at on one side -> the other side, which wins
 
     def settle(path):
@@ -1040,9 +1072,12 @@ def sync(options, only=None):
 
     def review(plan):
         show_plan(plan, picked.paths, settled, newer_on_remote(config, remote, plan.replaces) if plan.replaces else {}, options.verbose)
-        show_new_rules(picked.found.ignored, picked.found.ignored.values() if seen is None else seen)
-        for note in picked.notes:
-            say(note)
+        show_new_rules(met, met if seen is None else seen)
+        show_left_out(config, picked)
+        if plan.conflicts:
+            show_conflicts(plan.conflicts, picked.paths)
+        if plan.to_remote or plan.from_remote or plan.conflicts or not picked.complete():
+            say()
         if options.dry_run:
             return False
         # A script gets what it asked for.
@@ -1064,15 +1099,16 @@ def sync(options, only=None):
     # A new project that failed to copy isn't on the other side yet: later that must not look like a deletion.
     stuck = {p for p in picked.one_sided if any(f == p or f.startswith(p + " (") for f in plan.failures + plan.skips)}
     save_set("known", (known | set(() if part else picked.paths)) - picked.gone - stuck)
-    save_set("rules", set(picked.found.ignored.values()) | (seen or set()))
+    save_set("rules", met.keys() | (seen or set()))
     machine_id(new=name)
-    for problem in plan.problems:
-        say(problem)
+    section("not transferred", plan.problems)
+    if plan.problems:
+        say()
     took = f"{time.time() - started:.0f} s"
     skipped = len(plan.conflicts) + len(plan.skips)
     say(f"done in {took}: {plan.transferred} transferred, {skipped} skipped, {len(plan.failures)} failed"
         if changes or skipped or plan.problems else f"nothing to do ({took})")
-    return plan.code if plan.code > 1 else 1 if plan.conflicts or picked.notes or plan.problems else 0
+    return plan.code if plan.code > 1 else 1 if plan.conflicts or plan.problems or not picked.complete() else 0
 
 
 # --- commands -----------------------------------------------------------------------------------

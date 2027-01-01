@@ -10,11 +10,18 @@ A new tool, in use by its author.
 $ srcsync
 remote: connecting
 3 projects, 12 paths ignored (0.1 s)
+
 to remote
   notes       1
   proj1       5   (2 deletions on remote)
+
 from remote
   proj2       3   (1 deletion here)
+
+newly ignored
+  proj1/debug.log   (*.log)
+  proj1/dist
+
 go ahead? [y/N] y
   63%  4/9  (2.6 MiB of 4.1 MiB)  1.2 MiB/s  00:00:01 ETA
 done in 6 s: 9 transferred, 0 skipped, 0 failed
@@ -140,32 +147,49 @@ synced   proj1/local  (git ignores it, but local/ is always synced)
 ignored  proj1/docker/data  (proj1/.gitignore: docker/data)
 ```
 
-A run also names every rule it meets for the first time ("newly ignored").
+The first time a rule holds something back, a run shows it under "newly ignored", so that you notice when
+something is missing on the other machine.
 
 ## When both machines changed something
 
-What changed on one side crosses. What changed on both is left alone and listed, and each side keeps
-its own; nothing is overwritten. `srcsync keep PROJECT mine|theirs` then lets one side win for those
-files, and `srcsync -i` asks about each one and can show the difference. If both machines committed in
+What changed on one side crosses. What changed on both is shown, and each side keeps its own; nothing is
+overwritten:
+
+```
+changed here and on the remote
+  proj1/file3.txt
+
+  commands                       here                  on the remote
+    (do nothing)                 stays, shown again    stays
+    srcsync keep proj1 mine      stays                 replaced by yours
+    srcsync keep proj1 theirs    replaced by theirs    stays
+```
+
+`srcsync -i` asks about each file and can show the difference. If both machines committed in
 a repo, each keeps its branch, and the other's file changes arrive as uncommitted changes.
 
 ## Deletions
 
 - Inside a project they are synced. Unison keeps the working files it deletes or overwrites as
   backups, three versions, on the machine that loses them (`~/.local/state/srcsync/unison/backup`).
-- A whole project that was deleted on one side is left alone on the other. Every run says so, and syncs
-  the rest, until you choose:
-
-  ```
-  deleted here, the remote keeps its copy: proj1
-    srcsync delete NAME   delete it on the remote too
-    srcsync untrack NAME  keep it there, stop mentioning it here
-    srcsync track NAME    get it back
-  ```
-
-  `srcsync delete` removes the remote's copy for good. Other machines keep theirs and get the same kind of
-  note.
+- A whole project that was deleted on one side stays on the other. Every run shows it and syncs the rest,
+  until you choose, see below.
 - A folder deleted elsewhere takes this machine's ignored files inside it along.
+
+```
+deleted here, still on the remote
+  lost1
+  lost2
+
+  commands                  here             on the remote
+    (do nothing)            stays deleted    stays, shown again next time
+    srcsync track NAME      copied back      stays
+    srcsync untrack NAME    stays deleted    stays, not shown again
+    srcsync delete NAME     stays deleted    deleted for good
+```
+
+After `srcsync delete` other machines keep their copy, and a run there shows the project as deleted on the
+remote, with the commands for that.
 
 ## The first sync, and starting over
 

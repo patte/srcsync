@@ -17,7 +17,7 @@ def deleted_project():
     hub_before = tree(HUB, "proj1")
     code, out = sync(B)
     check("b deleted proj1: exit 1", code == 1, out)
-    check("a note says so, and how to go on", re.search(r"^deleted here, the remote keeps its copy: proj1\n  srcsync delete NAME .*\n  srcsync untrack NAME .*\n  srcsync track NAME ", out, re.MULTILINE), out)
+    check("a note says so, and how to go on", all(line in out for line in ("\ndeleted here, still on the remote\n  proj1\n\n  commands ", "    srcsync track NAME ", "    srcsync untrack NAME ", "    srcsync delete NAME ")), out)
     check("the other project still synced", "edit on a" in must(B, "cat ~/src/proj2/two.txt"), out)
     check("the hub keeps proj1, b stays without it", tree(HUB, "proj1") == hub_before and sh(B, "test -e ~/src/proj1")[0] != 0)
     code, out = sync(A)
@@ -46,7 +46,7 @@ def deleted_project():
     a_before = tree(A, "proj2")
     code, out = sync(A)
     check("missing on the hub: a exits 1 with a note, keeps its copy",
-          code == 1 and "deleted on the remote, still here: proj2\n" in out and tree(A, "proj2") == a_before, out)
+          code == 1 and "\ndeleted on the remote, still here\n  proj2\n" in out and tree(A, "proj2") == a_before, out)
     code, out = sh(A, "srcsync track proj2 && srcsync")
     check("`srcsync track proj2` on a puts it back on the hub", code == 0 and not differ("proj2", containers=(A, HUB)), out)
     code, out = sync(A)
@@ -73,13 +73,13 @@ def deleted_where_everything_syncs():
     hub_before = tree(HUB, "proj2", "p3", "p4")
     outs = [sync(A) for _ in range(2)]
     check("one note for all three, again at the next run, exit 1",
-          all(code == 1 and out.count("the remote keeps its copy") == 1 and "the remote keeps its copy: p3, p4, proj2\n" in out for code, out in outs), outs)
+          all(code == 1 and out.count("still on the remote") == 1 and "\ndeleted here, still on the remote\n  p3\n  p4\n  proj2\n\n" in out for code, out in outs), outs)
     check("the rest syncs, the hub keeps all three", "still syncing" in must(HUB, "cat /src/proj1/file1.txt") and tree(HUB, "proj2", "p3", "p4") == hub_before)
     must(A, "srcsync untrack proj2")
     check("`srcsync untrack proj2` writes !proj2", must(A, "cat ~/.config/srcsync/projects") == "*\n!proj2\n", must(A, "cat ~/.config/srcsync/projects"))
     must(A, "srcsync track p3")
     code, out = sync(A)
-    check("after rm and add only p4 is left in the note, p3 is back", code == 1 and "keeps its copy: p4\n" in out and not differ("p3", containers=(A, HUB)), out)
+    check("after rm and add only p4 is left in the note, p3 is back", code == 1 and "still on the remote\n  p4\n\n" in out and not differ("p3", containers=(A, HUB)), out)
     must(A, "srcsync delete -y p4")
     code, out = sync(A)
     check("after delete there is no note and the run exits 0", code == 0 and "deleted" not in out and sh(HUB, "test -e /src/p4")[0] != 0, out)
@@ -141,10 +141,10 @@ def deleted_for_good():
     check("a's next run has nothing to say", code == 0 and "old" not in out, out)
 
     code, out = sync(B)
-    check("b keeps its copy and learns about it", code == 1 and "deleted on the remote, still here: old\n" in out and must(B, "cat ~/src/old/g") == "2\n", out)
+    check("b keeps its copy and learns about it", code == 1 and "\ndeleted on the remote, still here\n  old\n" in out and must(B, "cat ~/src/old/g") == "2\n", out)
     must(B, "chmod -R u+w ~/src/old && rm -r ~/src/old")
     code, out = sync(B)
-    check("deleted there too, but still on b's list: named, with the way out", code == 1 and "old: nothing to sync, neither here nor on remote. `srcsync untrack old`" in out, out)
+    check("deleted there too, but still on b's list: named, with the way out", code == 1 and "\nnothing to sync, neither here nor on the remote\n  old   `srcsync untrack old`" in out, out)
     must(B, "srcsync untrack old")
     check("then b's run exits 0", sync(B)[0] == 0)
     must(B, "mkdir ~/src/old && echo new > ~/src/old/f && srcsync track old && srcsync")
@@ -205,7 +205,7 @@ def brought_back():
             must(A, "srcsync track proj1 'we{ird, na*me'")
             shown = sync(A, "-n")[1]
             code, out = sync(A)
-            check(f"{where} has {leftover} left of two projects: noted, and both come back whole", code == 0 and "deleted" in noted and "proj1, we{ird, na*me" in noted
+            check(f"{where} has {leftover} left of two projects: noted, and both come back whole", code == 0 and "deleted" in noted and "\n  proj1\n  we{ird, na*me\n\n" in noted
                   and files(A) == before and files(HUB) == before, noted + out)
             check("the plan doesn't call that a deletion", "deletion" not in shown and ("to remote" if container == HUB else "from remote") in shown, shown)
 
@@ -270,7 +270,7 @@ def keep_after_deleting():
     must(B, "rm -rf ~/src/proj1")
     code, out = sh(B, "srcsync keep proj1 mine")
     check("`keep proj1 mine` after deleting proj1: nothing happens, the note names the ways out",
-          code == 1 and "deleted here, the remote keeps its copy: proj1\n" in out and "nothing to sync" in out and tree(HUB, "proj1") == hub_before, out)
+          code == 1 and "\ndeleted here, still on the remote\n  proj1\n" in out and "nothing to sync" in out and tree(HUB, "proj1") == hub_before, out)
 
 
 @scenario
@@ -307,7 +307,7 @@ def emptied_on_the_hub():
     must(HUB, "find /src/proj1 -mindepth 1 -delete")
     must(B, "echo 'edit on b' >> ~/src/proj2/two.txt")
     code, out = sync(B)
-    check("proj1 emptied on the hub: a note, exit 1, b's proj1 is untouched", code == 1 and "deleted on the remote, still here: proj1\n" in out
+    check("proj1 emptied on the hub: a note, exit 1, b's proj1 is untouched", code == 1 and "\ndeleted on the remote, still here\n  proj1\n" in out
           and tree(B, "proj1") == b_before, out)
     check("proj2 syncs", "edit on b" in must(HUB, "cat /src/proj2/two.txt"), out)
     code, out = sh(B, "srcsync track proj1 && srcsync")

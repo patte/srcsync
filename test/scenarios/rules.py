@@ -55,7 +55,7 @@ def explained():
     must(A, "cd ~/src/keep && echo 'cache2/' >> .gitignore && mkdir cache2 && echo z > cache2/z && echo m > more.log")
     code, out = sync(A)
     check("a new rule is shown once, a new file under a known rule is not",
-          code == 0 and "newly ignored" in out and "keep/cache2  (keep/.gitignore: cache2/)" in out and "more.log" not in out, out)
+          code == 0 and "newly ignored" in out and "\nnewly ignored\n  keep/cache2\n" in out and "more.log" not in out, out)
     code, out = sync(A)
     check("the next run doesn't repeat it", code == 0 and "newly ignored" not in out, out)
 
@@ -156,7 +156,7 @@ def unreadable_repo():
     baseline()
     must(A, "mkdir -p ~/src/broken/.git && echo x > ~/src/broken/f.txt && echo edit >> ~/src/proj1/file1.txt")
     code, out = sync(A)
-    check("it is left out with a note, the rest syncs, exit 1", code == 1 and re.search(r"^broken: left out, git can't read broken \(", out, re.MULTILINE)
+    check("it is left out with a note, the rest syncs, exit 1", code == 1 and re.search(r"^left out this time\n  broken   git can't read broken \(", out, re.MULTILINE)
           and "edit" in must(HUB, "cat /src/proj1/file1.txt") and sh(HUB, "test -e /src/broken")[0] != 0, out)
     must(A, "rm -r ~/src/broken/.git")
     code, out = sync(A)

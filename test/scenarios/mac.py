@@ -45,7 +45,7 @@ def on_this_mac():
     must(B, "srcsync track macproj && srcsync && cd ~/src/macproj && git status >/dev/null && echo two >> one.txt && git commit -q -am 'second, on b' && srcsync")
     code, out = mac("cd macproj && git status >/dev/null && git diff >/dev/null; cd .. && " + srcsync)
     check("b committed, the Mac only looked: exit 0, on b's commit",
-          code == 0 and "left alone" not in out and mac("git -C macproj log -1 --format=%H")[1] == must(B, "cd ~/src/macproj && git log -1 --format=%H"), out)
+          code == 0 and "changed here" not in out and mac("git -C macproj log -1 --format=%H")[1] == must(B, "cd ~/src/macproj && git log -1 --format=%H"), out)
     code, out = mac("git -C macproj --no-optional-locks status --porcelain")
     check("clean tree on the Mac", code == 0 and not out.strip(), out)
     code, out = mac(srcsync + " ls")

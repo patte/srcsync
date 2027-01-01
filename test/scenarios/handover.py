@@ -200,20 +200,20 @@ def first_sync_against_a_copy():
 
     code, out = sync(A, "-n --mine-wins")
     check("-n --mine-wins: exit 0 and says what would go", code == 0 and re.search(r"^to remote\n  proj1\s+\d+\s+\(2 deletions on remote, 1 newer on remote\)$", out, re.MULTILINE) and out.rstrip().endswith("dry run: nothing changed"), out)
-    check("it warns about the file that is newer on the remote", re.search(r"^newer on remote than here.*\n  proj1/file3\.txt   \(here 20.*, remote 2030-01-01", out, re.MULTILINE), out)
+    check("it warns about the file that is newer on the remote", re.search(r"^newer on the remote, replaced because of --mine-wins\n  proj1/file3\.txt   \(here 20.*, remote 2030-01-01", out, re.MULTILINE), out)
     code, out = sync(A, "-n --mine-wins -v")
     check("-v lists every file", code == 0 and "      proj1/deleted-since.txt   (will be deleted on remote)" in out and "      proj1/file3.txt   (newer on remote)" in out
           and "      proj1/new-on-a.txt\n" in out, out)
     code, out = sync(A, "-n --mine-wins")
     check("it names the project only the remote has, and what becomes of it",
-          re.search(r"^only on remote: --mine-wins leaves it alone, a plain run would copy it here\n  oldproject$", out, re.MULTILINE), out)
+          re.search(r"^only on the remote\n  oldproject\n\n  commands +here +on the remote$", out, re.MULTILINE), out)
     check("nothing changed on either side", tree(HUB, "proj1", "proj2", "oldproject") == hub_before and tree(A, "proj1", "proj2") == a_before)
     code, out = sync(A, "-n")
     check("-n without --mine-wins shows what a plain first run would do: conflicts, and files coming back",
-          code == 0 and "changed on both" in out and "from remote" in out and tree(A, "proj1", "proj2") == a_before, out)
+          code == 0 and "changed here and on the remote" in out and "from remote" in out and tree(A, "proj1", "proj2") == a_before, out)
 
     code, out = sync(A, "--mine-wins")
-    check("--mine-wins: exit 1 for the project left alone, nothing else skipped", code == 1 and "changed on both" not in out and re.search(r"^only on remote:.*\n  oldproject$", out, re.MULTILINE), out)
+    check("--mine-wins: exit 1 for the project left alone, nothing else skipped", code == 1 and "changed here" not in out and re.search(r"^only on the remote\n  oldproject$", out, re.MULTILINE), out)
     check("the hub's proj1 and proj2 are a's", not differ("proj1", "proj2", containers=(A, HUB)), differ("proj1", "proj2", containers=(A, HUB)))
     check("a itself is unchanged", tree(A, "proj1", "proj2") == a_before)
     check("the hub keeps the project only it has", must(HUB, "cat /src/oldproject/p.txt").strip() == "p")
@@ -243,4 +243,4 @@ def worktree_elsewhere():
     code, out = sync(B)
     must(B, "rm -rf ~/code && mkdir -p ~/src && sed -i 's|^root = .*|root = ~/src|' ~/.config/srcsync/config")
     check("a worktree whose repo path doesn't exist here is synced as a plain folder, and the run goes on",
-          code in (0, 1) and "proj1/.wt/feature: git can't read" in out and "from remote" in out, out)
+          code in (0, 1) and "whose repo git can't find here\n  proj1/.wt/feature\n" in out and "from remote" in out, out)
