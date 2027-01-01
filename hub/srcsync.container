@@ -1,0 +1,33 @@
+[Unit]
+Description=srcsync hub: SSH and Unison, confined to the synced folder
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=localhost/srcsync-hub:latest
+ContainerName=srcsync
+
+# The owner of the synced folder on this host. The image has no user, so the third line gives that
+# owner its name inside the container: sshd only lets in a user it can look up.
+User=OWNER_UID
+Group=OWNER_GID
+PodmanArgs=--passwd-entry srcsync:*:OWNER_UID:OWNER_GID:srcsync:/home/srcsync:/bin/sh
+
+# Only on an address your machines reach, such as the host's VPN address. The first number is the
+# port on this host, the second sshd's in the container.
+PublishPort=HUB_ADDRESS:HUB_PORT:2222
+
+# The synced folder, Unison's memory of each machine's last sync (and its backups), the keys.
+Volume=SRC_FOLDER:/src:Z
+Volume=HUB_FOLDER/unison:/home/srcsync/.unison:Z
+Volume=HUB_FOLDER/keys:/etc/srcsync:ro,Z
+
+DropCapability=all
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

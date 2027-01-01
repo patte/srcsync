@@ -1,0 +1,10 @@
+# The hub: sshd and Unison, and nothing else. The image has no user of its own: the quadlet names
+# the owner of the synced folder, and every process runs as that user. Nobody in it is root.
+FROM docker.io/library/debian:13
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends openssh-server unison \
+  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
+  && mkdir -p /home/srcsync/.unison /src
+COPY sshd_config /etc/ssh/sshd_config
+EXPOSE 2222
+CMD ["/usr/sbin/sshd", "-D", "-e"]
