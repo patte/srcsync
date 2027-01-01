@@ -142,6 +142,9 @@ A rule holds on both sides: a file that only the remote has and a rule names is 
 there nor copied here. Inside `.git` only the one for `.DS_Store` counts: a branch
 may be called `target`.
 
+A project that is on a machine's list although a rule names it isn't synced there. Every run says so, until one of the two is
+gone.
+
 To see what the rules do:
 
 ```

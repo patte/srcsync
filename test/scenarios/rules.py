@@ -97,7 +97,7 @@ def list_in_the_config():
     files = set(hub_files("keep"))
     check("`never` replaces the list, and takes patterns, also in the end of a path", code == 0 and {"keep/.venv/v", "keep/src/gen/a.txt", "keep/src/other/a.out"} <= files
           and not files & {"keep/skipme1/s.txt", "keep/src/gen/a.out", "keep/node_modules/dep/index.js"}, out + str(sorted(files)))
-    check("why follows the setting", "ignored  keep/skipme1  (skipme1 is never synced)" in must(A, "srcsync why ~/src/keep/skipme1"))
+    check("why follows the setting", "ignored  keep/skipme1  (skipme* is never synced)" in must(A, "srcsync why ~/src/keep/skipme1"))
     must(A, "sed -i 's/^never = .*/never = *_cache/' ~/.config/srcsync/config && mkdir ~/src/keep/.foo_cache && echo x > ~/src/keep/.foo_cache/f")
     code, out = sync(A)
     check("a `never` pattern holds for names with a leading dot too", code == 0 and sh(HUB, "test -e /src/keep/.foo_cache")[0] != 0
@@ -180,7 +180,33 @@ def not_inside_git():
     code, out = sync(B)
     check("a .DS_Store that Finder leaves in .git stays, branches that end like it arrive", code == 0 and sh(HUB, "find /src -name .DS_Store | grep .")[0] != 0
           and {"restore", "AppStore", "COMMIT_MSG"} <= set(must(B, "cd ~/src/proj1 && git branch --format='%(refname:short)'").split()), out)
-    check("why says so", "ignored  proj1/.git/.DS_Store  (.DS_Store is never synced)" in must(A, "srcsync why ~/src/proj1/.git/.DS_Store"))
+    must(A, "cd ~/src/proj1 && touch NOTES_EDITMSG && srcsync")
+    check("git's message files stay, a file of such a name outside .git travels", sh(HUB, "cd /src/proj1 && test -e NOTES_EDITMSG && ! test -e .git/COMMIT_EDITMSG")[0] == 0)
+    out = must(A, "cd ~/src/proj1 && srcsync why .git/.DS_Store .git/COMMIT_EDITMSG NOTES_EDITMSG")
+    check("why says so", out == "ignored  proj1/.git/.DS_Store  (.DS_Store is never synced)\nignored  proj1/.git/COMMIT_EDITMSG  (*_EDITMSG is never synced)\nsynced   proj1/NOTES_EDITMSG\n", out)
+
+
+@scenario
+def project_named_by_a_rule():
+    """A project that is on the list although a rule holds it back: named by every run until that is settled, and never
+    taken for a deleted one."""
+    baseline()
+    must(A, "mkdir -p ~/src/group/inner ~/src/late && echo 1 | tee ~/src/group/inner/f ~/src/late/f && echo inner > ~/src/group/.srcsyncignore")
+    code, out = sh(A, "srcsync track group/inner")
+    check("a rule in a folder above it: not tracked, with the rule", code == 1 and "group/inner: not tracked, it is ignored on every machine (group/.srcsyncignore: inner)" in out, out)
+    must(A, "printf 'proj1\\nlate\\ngroup/inner\\ntarget\\n' > ~/.config/srcsync/projects && mkdir ~/src/target && touch ~/src/target/x && srcsync; true")
+    must(A, "echo late > ~/src/.srcsyncignore && echo more | tee -a ~/src/late/f >> ~/src/proj1/file1.txt")
+    for run in ("the run", "the next run"):
+        code, out = sync(A)
+        check(f"{run} names them, each with its rule and the way out, exit 1", code == 1 and "deleted" not in out and "\nleft out this time\n"
+              "  group/inner   group/.srcsyncignore: inner. `srcsync untrack group/inner` takes it off this machine's list\n"
+              "  late   .srcsyncignore: late. `srcsync untrack late` takes it off this machine's list\n"
+              "  target   target is never synced. `srcsync untrack target` takes it off this machine's list\n" in out, out)
+    check("the rest synced, they didn't", "more" in must(HUB, "cat /src/proj1/file1.txt") and must(HUB, "cat /src/late/f") == "1\n" and sh(HUB, "ls -d /src/target /src/group/inner")[1].count("No such file") == 2)
+    code, out = sh(A, "cd ~/src && srcsync why late/f group/inner target")
+    check("why says the same", out == "ignored  late/f  (.srcsyncignore: late)\nignored  group/inner  (group/.srcsyncignore: inner)\nignored  target  (target is never synced)\n", out)
+    code, out = sh(A, "srcsync untrack late group/inner target && srcsync")
+    check("off the list: exit 0, not a word", code == 0 and "late" not in out.split("remote: connecting")[1], out)
 
 
 @scenario

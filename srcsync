@@ -59,6 +59,9 @@ NEVER = [
     "*.tsbuildinfo", "erl_crash.dump", "*.aux", "*.fls", "*.fdb_latexmk", "*.synctex.gz", "project.inlang/cache",
     ".DS_Store",
 ]
+# Inside .git only these stay behind: a branch may be called target. Finder leaves the one, and git rewrites the others in place,
+# often at the same size within a second, which Unison's fast check misses.
+NEVER_IN_GIT = [".DS_Store", "*_EDITMSG"]
 IGNORE_FILE = ".srcsyncignore"
 LARGE = 100 << 20  # a new file or folder from this size on is pointed out before it is copied
 CONFIG = os.environ.get("SRCSYNC_CONFIG") or os.path.expanduser("~/.config/srcsync")
@@ -106,19 +109,6 @@ class Config:
         self.remote_path = self.remote_path.rstrip("/") or "/"
         self.ssh_options = shlex.split(values.get("ssh_options", ""))
         self.never_names = values["never"].split() if "never" in values else NEVER
-        self._never = python_regex("(?:.*/)?(" + ("|".join(map(path_regex, self.never_names)) or "(?!)") + ")")
-
-    def never(self, path):
-        """-> the end of this path that is on the list, or None"""
-        match = self._never.fullmatch(path)
-        return match and match.group(1)
-
-    def never_within(self, path):
-        """The same for this path and the folders above it. Inside .git only .DS_Store counts."""
-        parts = path.split("/")
-        inside = parts.index(".git") if ".git" in parts else len(parts)
-        ends = (self.never("/".join(parts[:n + 1])) for n in range(len(parts)) if n < inside or parts[n] == ".DS_Store")
-        return next(filter(None, ends), None)
 
     def project(self, name):
         """What a person typed -> the name of a project: its path below the root."""
@@ -164,8 +154,8 @@ def write_file(path, text):
 class Projects:
     """Which projects this machine syncs: one per line, * for all of them, !name for all but that one."""
 
-    def __init__(self, config):
-        self.config, self.path = config, os.path.join(CONFIG, "projects")
+    def __init__(self, config, rules):
+        self.config, self.rules, self.path = config, rules, os.path.join(CONFIG, "projects")
         try:
             with open(self.path, encoding="utf-8", errors="surrogateescape") as f:
                 self.lines = f.read().splitlines()
@@ -192,8 +182,7 @@ class Projects:
         """The projects this machine syncs, given the names in the root folder, here or on both sides."""
         found = set(self.names)
         if self.everything:
-            stay = read_ignore_file(self.config.root, "")
-            found |= {n for n in top_level if n not in self.left_out and not self.config.never(n) and not which(stay, n)}
+            found |= {n for n in top_level if n not in self.left_out and not self.rules.names(n)}
         return sorted(p for p in found if not any(p.startswith(q + "/") for q in found))
 
     def covering(self, path):
@@ -204,7 +193,7 @@ class Projects:
         """Only these lines: the file is the user's, comments and all."""
         self.lines = [line for line in self.lines if self.entry(line) != remove] + ([append] if append else [])
         write_file(self.path, "".join(line + "\n" for line in self.lines))
-        self.__init__(self.config)
+        self.__init__(self.config, self.rules)
 
 
 def load_set(name):
@@ -323,8 +312,8 @@ CASE = re.IGNORECASE if sys.platform == "darwin" else 0
 
 
 def escaped(text):
-    """A literal as a regex. Unison's profiles take -> for an arrow of their own."""
-    return "".join("[>]" if c == ">" else "\\" + c if c in "|()*+?[.^${\\" else c for c in text)
+    """A literal as a regex. In Unison's profiles -> is an arrow, a line's end ends it and a space there is dropped."""
+    return "".join("[^/]" if c in "\n\r" else f"[{c}]" if c in "> " else "\\" + c if c in "|()*+?[.^${\\" else c for c in text)
 
 
 def name_regex(glob):
@@ -375,9 +364,87 @@ class Rule:
         return f"{self.file}: {self.pattern}"
 
 
-def which(rules, rel):
-    """The first of these rules that matches, or None."""
-    return next((r for r in rules if python_regex(r.regex).fullmatch(rel)), None)
+class Never(Rule):
+    """An entry of the built-in list: a name at any depth, or a/b for the end of a path."""
+
+    @functools.cached_property
+    def regex(self):
+        return "(.*/)?" + path_regex(self.pattern.strip("/"))
+
+    def __str__(self):
+        return self.pattern + " is never synced"
+
+
+class NeverInGit(Never):
+    @functools.cached_property
+    def regex(self):
+        return r"(.*/)?\.git/(.*/)?" + path_regex(self.pattern)
+
+
+def not_ending(ends):
+    """A regex for what has none of these ends. Unison's know no "not", so it goes through what can come before each part of
+    an end: for ab that is [^b]|[^a]b."""
+    parts = {end[i:] for end in ends for i in range(1, len(end) + 1)}
+    before = {part: "".join(sorted({end[-len(part) - 1] for end in ends if end.endswith(part)})) for part in parts}
+    return "|".join(f"[^{before[part]}]{escaped(part)}" for part in sorted(parts))
+
+
+class RuleSet:
+    """Rules that hold for the same folder, as one regex."""
+
+    def __init__(self, rules):
+        self.rules, self.any = rules, python_regex("|".join(r.regex for r in rules) or "(?!)")
+
+    def which(self, path):
+        """The first of them that names this path, or None"""
+        return next(r for r in self.rules if python_regex(r.regex).fullmatch(path)) if self.any.fullmatch(path) else None
+
+
+class Rules:
+    """What isn't synced, and why: the built-in list and the lines of the ignore files. Every question about it is answered
+    here, for paths on either side, and Unison gets the same rules."""
+
+    def __init__(self, config):
+        self.root = config.root
+        self.never = RuleSet([Never("", n) for n in config.never_names])
+        self.in_git = RuleSet([NeverInGit("", n) for n in NEVER_IN_GIT])
+        self.files = {}  # folder -> the rules of its ignore file
+        self.sets = {}  # folder -> all the rules for what is in it
+
+    def inside(self, folder):
+        """The rules for what is in this folder: its own and those from above it."""
+        if ".git" in folder.split("/"):
+            return self.in_git
+        if folder not in self.sets:
+            above = self.inside(os.path.dirname(folder)) if folder else self.never
+            own = self.files[folder] = read_ignore_file(self.root, folder)
+            self.sets[folder] = RuleSet(above.rules + own) if own else above
+        return self.sets[folder]
+
+    def names(self, path):
+        """The rule for this path itself, or None"""
+        return self.inside(os.path.dirname(path)).which(path)
+
+    def holds_back(self, path):
+        """The rule that keeps this path from being synced, its own or that of a folder above it, or None"""
+        return next(filter(None, (self.names(path[:i]) for i, c in enumerate(path + "/") if c == "/")), None)
+
+    def walk(self, top):
+        """os.walk through what is synced, by paths from the root. -> (folder, folders in it, files in it, {name: the rule
+        that holds it back})"""
+        full = os.path.join(self.root, top)
+        for dirpath, dirnames, filenames in os.walk(full) if not os.path.islink(full) else ():
+            folder = os.path.relpath(dirpath, self.root)
+            rules = self.inside(folder)
+            held = {name: rule for name in dirnames + filenames if (rule := rules.which(f"{folder}/{name}"))}
+            dirnames[:] = [d for d in dirnames if d not in held]
+            yield folder, dirnames, [f for f in filenames if f not in held], held
+
+    def profile(self):
+        """The same for Unison. An ignorenot is stronger than every ignore."""
+        rules = [*self.never.rules, *self.in_git.rules, *sorted((r for own in self.files.values() for r in own), key=str)]
+        ends = [name.lstrip("*") for name in NEVER_IN_GIT]
+        return [f"ignore = Regex {r.regex}" for r in rules] + [rf"ignorenot = Regex (.*/)?\.git/.*({not_ending(ends)})"]
 
 
 def read_ignore_file(root, folder):
@@ -418,97 +485,47 @@ def repos_in(root, paths):
 @dataclass
 class Scan:
     """What projects hold, as far as a run needs to know. Paths are relative to the root."""
-    ignored: dict = field(default_factory=dict)  # path -> the rule that says so
-    rules: set = field(default_factory=set)  # of the ignore files
+    ignored: dict = field(default_factory=dict)  # path -> the rule that holds it back, without what is never synced
     repos: list = field(default_factory=list)
 
-    def add(self, other):
-        self.ignored.update(other.ignored)
-        self.rules |= other.rules
-        self.repos += other.repos
 
-    def rule_for(self, rel):
-        """The rule that keeps this path, or a folder above it, from being synced, or None."""
-        return next((self.ignored[p] for p in (rel[:i] for i, c in enumerate(rel + "/") if c == "/") if p in self.ignored), None)
+def scan(rules, projects):
+    found = Scan()
 
-
-def scan(config, project):
-    root, found = config.root, Scan()
-    parts = project.split("/")
-    above = [rule for depth in range(len(parts)) for rule in read_ignore_file(root, "/".join(parts[:depth]))]
-    found.rules.update(above)
-    top = os.path.join(root, project)
-    if not os.path.isdir(top) or os.path.islink(top):
-        return found
-    inherited = {project: above}
-    for dirpath, dirnames, filenames in os.walk(top):
-        rel = os.path.relpath(dirpath, root)
-        own = read_ignore_file(root, rel)
-        rules = inherited.pop(rel) + own
-        found.rules.update(own)
-        for name in dirnames + filenames:
-            rule = None if config.never(os.path.join(rel, name)) else which(rules, os.path.join(rel, name))
-            if rule:
-                found.ignored[os.path.join(rel, name)] = str(rule)
-        if ".git" in dirnames:
-            found.repos.append(rel)
-        dirnames[:] = [d for d in dirnames
-                       if d != ".git" and not config.never(os.path.join(rel, d)) and os.path.join(rel, d) not in found.ignored]
-        for d in dirnames:
-            inherited[os.path.join(rel, d)] = rules
+    def look(project):
+        for folder, folders, _, held in rules.walk(project):
+            found.ignored.update({f"{folder}/{name}": rule for name, rule in held.items() if not isinstance(rule, Never)})
+            if ".git" in folders:
+                folders.remove(".git")
+                found.repos.append(folder)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(look, projects))
     return found
 
 
-def scan_all(config, projects):
-    """-> {project: its Scan}"""
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        return dict(zip(projects, pool.map(functools.partial(scan, config), projects)))
+def on_sides(config, rules, remote, projects):
+    """-> (the projects that are here, those that are on the remote): those with anything that syncs. Otherwise the project was
+    deleted there, whatever is left behind: a Mac's .DS_Store, or what is ignored."""
+    there = remote.contents(projects)
+    return tuple({p for p in projects if any(not n or not rules.names(f"{p}/{n}") for n in names(p))} for names in (config.contents, there.get))
 
 
-def holds(config, found, project, names):
-    """Does a side with these names in the project's folder have anything of it that syncs? If not, the project was deleted
-    there, whatever is left behind: a Mac's .DS_Store, or what is ignored."""
-    def syncs(name):
-        path = f"{project}/{name}"
-        return not (config.never(path) or path in found.ignored or which(found.rules, path))
-    return any(not name or syncs(name) for name in names)
-
-
-def on_sides(config, remote, projects, scans=None):
-    """-> (the projects that are here, those that are on the remote)"""
-    scans, there = scans or scan_all(config, projects), remote.contents(projects)
-    return tuple({p for p in projects if holds(config, scans[p], p, names(p))} for names in (config.contents, there.get))
-
-
-def sizes_here(config, found, paths):
+def sizes_here(config, rules, paths):
     """-> [(path, size)] of the files at and below these paths that are synced"""
     files = []
-    def add(path):
-        with contextlib.suppress(OSError):  # it may be gone meanwhile
-            files.append((path, os.lstat(os.path.join(config.root, path)).st_size))
     for top in paths:
         full = os.path.join(config.root, top)
-        if os.path.islink(full) or not os.path.isdir(full):
-            add(top)
-            continue
-        for dirpath, dirnames, filenames in os.walk(full):
-            rel = os.path.relpath(dirpath, config.root)
-            if ".git" not in rel.split("/"):
-                dirnames[:], filenames = ([n for n in names if not config.never(os.path.join(rel, n)) and os.path.join(rel, n) not in found.ignored]
-                                          for names in (dirnames, filenames))
-            for name in filenames:
-                add(os.path.join(rel, name))
-    return files
+        files += [f"{folder}/{name}" for folder, _, names, _ in rules.walk(top) for name in names] if os.path.isdir(full) and not os.path.islink(full) else [top]
+    found = []
+    for path in files:
+        with contextlib.suppress(OSError):  # it may be gone meanwhile
+            found.append((path, os.lstat(os.path.join(config.root, path)).st_size))
+    return found
 
 
-def sizes_there(remote, found, paths):
-    """The same for the remote. What a rule holds back there isn't known from the scan: each path is held against the rules."""
-    rules = python_regex("|".join(rule.regex for rule in found.rules) or "(?!)")
-
-    @functools.cache
-    def held_back(path):
-        return bool(path) and (path in found.ignored or rules.fullmatch(path) is not None or held_back(os.path.dirname(path)))
-    return [(path, size) for path, size in remote.sizes(paths) if "/.git/" in path or not held_back(path)]
+def sizes_there(rules, remote, paths):
+    """The same for the remote."""
+    return [(path, size) for path, size in remote.sizes(paths) if not rules.holds_back(path)]
 
 
 def large(files, repos):
@@ -537,24 +554,6 @@ def large(files, repos):
                 sums[path][0] -= size
                 sums[path][1] -= count
     return sorted(found, key=lambda f: (-f[1], f[0]))
-
-
-def merged(scans):
-    found = Scan()
-    for one in scans:
-        found.add(one)
-    return found
-
-
-def unison_path(p):
-    """A literal path in Unison's glob syntax."""
-    p = re.sub(r"([*?\[\]{}\\,])", r"\\\1", p).replace("->", "-\\>")
-    p = re.sub(r"[\n\r]", "?", p)
-    if p.startswith(" "):
-        p = "[ ]" + p[1:]
-    if p.endswith(" "):
-        p = p[:-1] + "[ ]"
-    return p
 
 
 # --- git's index --------------------------------------------------------------------------------
@@ -612,7 +611,7 @@ def judge_index(root, remote, index):
 
 # --- unison -------------------------------------------------------------------------------------
 
-def write_profile(config, remote, picked, mine_wins):
+def write_profile(config, rules, remote, picked, mine_wins):
     lines = [
         "root = " + config.root,
         "root = " + config.remote_root,
@@ -629,19 +628,12 @@ def write_profile(config, remote, picked, mine_wins):
         "backuploc = central",
         "maxbackups = 3",
         "diff = diff -u -L remote -L mine CURRENT2 CURRENT1",
-        # git rewrites these in place, often at the same size within a second: Unison's fast check misses that.
-        "ignore = Name *_EDITMSG",
-        # Of the other rules only the one for .DS_Store is meant for what is inside .git: a branch may be called target.
-        # (The end: all but *MSG and *Store.)
-        r"ignorenot = Regex (.*/)?\.git/.*([^Ge]|[^S]G|[^M]SG|[^r]e|[^o]re|[^t]ore|[^S]tore)",
+        *rules.profile(),
     ]
-    lines += ["ignore = Regex (.*/)?" + path_regex(n) for n in config.never_names]
-    lines += ["ignore = Path " + unison_path(p) for p in sorted(picked.found.ignored)]
-    lines += ["ignore = Regex " + rule.regex for rule in sorted(picked.found.rules, key=str)]
     lines += ["path = " + p for p in picked.paths]
     # Unison may remember such a project from before, and would take the side without it for a deletion.
-    # BelowPath: the other side can still have the folder, without anything in it that syncs.
-    lines += [f"forcepartial = BelowPath {unison_path(p)} -> {side}" for p, side in picked.one_sided.items()]
+    # With what is below it: the other side can still have the folder, without anything in it that syncs.
+    lines += [f"forcepartial = Regex {escaped(p)}(/.*)? -> {side}" for p, side in picked.one_sided.items()]
     if mine_wins:
         lines.append("force = " + config.root)
     os.makedirs(os.path.join(STATE, "unison"), exist_ok=True)
@@ -895,7 +887,7 @@ def human(size):
     return f"{size / (1 << 20):.0f} MiB" if size < 1 << 30 else f"{size / (1 << 30):.1f} GiB"
 
 
-def show_large(config, remote, plan, picked, verbose):
+def show_large(config, rules, remote, plan, picked, verbose):
     """What is big and new, before it is copied: a data folder that nobody thought of."""
     def show(title, files):
         found = large(files, picked.found.repos)
@@ -904,13 +896,13 @@ def show_large(config, remote, plan, picked, verbose):
         section(title, lines if verbose else first_lines(lines, 10, ": add -v to see them all"))
         return [path for path, _, _ in found if os.path.basename(path) != ".git"]
 
-    going = show("large, and new on the remote", sizes_here(config, picked.found, [p for p in plan.to_remote if p in plan.created]))
+    going = show("large, and new on the remote", sizes_here(config, rules, [p for p in plan.to_remote if p in plan.created]))
     if going:
         folder = max((f for f in [*picked.found.repos, *picked.paths] if going[0].startswith(f + "/")), key=len, default="")
         pattern = re.sub(r"([*?[])", r"[\1]", os.path.relpath(going[0], folder or "."))
         say(f"\n  to leave it out: a line /{pattern} in {os.path.join(folder, IGNORE_FILE)}")
     if coming := [p for p in plan.from_remote if p in plan.created]:
-        show("large, and new here", sizes_there(remote, picked.found, coming))
+        show("large, and new here", sizes_there(rules, remote, coming))
 
 
 def show_conflicts(conflicts, paths):
@@ -947,14 +939,14 @@ def show_left_out(config, picked):
         ("srcsync untrack NAME", "not copied", "stays"),
         ("srcsync delete NAME", "not copied", "deleted for good")])
     section("nothing to sync, neither here nor on the remote", [f"{p}   `srcsync untrack {p}` takes it off this machine's list" for p in picked.nowhere])
+    section("left out this time", [f"{p}   {rule}. `srcsync untrack {p}` takes it off this machine's list" for p, rule in sorted(picked.ruled_out.items())])
 
 
-def rules_met(config, ignored):
-    """-> {rule: the first path it holds back}, without what is never synced anyway."""
+def rules_met(ignored):
+    """-> {rule: the first path it holds back}"""
     met = {}
     for path, rule in sorted(ignored.items()):
-        if not config.never(path):
-            met.setdefault(rule, path)
+        met.setdefault(str(rule), path)
     return met
 
 
@@ -999,13 +991,14 @@ class Picked:
     gone: set = field(default_factory=set)  # synced before, and now neither side has it
     only_there: list = field(default_factory=list)  # left alone by --mine-wins
     nowhere: list = field(default_factory=list)  # on the list, but neither side has it
+    ruled_out: dict = field(default_factory=dict)  # on the list -> the rule that holds it back all the same
     found: Scan = field(default_factory=Scan)
 
     def complete(self):
-        return not (self.deleted_here or self.deleted_there or self.only_there or self.nowhere)
+        return not (self.deleted_here or self.deleted_there or self.only_there or self.nowhere or self.ruled_out)
 
 
-def pick(config, remote, projects, only, known, mine_wins):
+def pick(config, rules, remote, projects, only, known, mine_wins):
     """A project that was synced before and is now missing on one side was deleted there, and is left alone."""
     picked = Picked()
     wanted = [only] if only else projects.among(config.here() + remote.listing() if projects.everything else [])
@@ -1013,13 +1006,14 @@ def pick(config, remote, projects, only, known, mine_wins):
     above = {os.path.join(*parts[:depth], IGNORE_FILE) for parts in (p.split("/") for p in wanted) for depth in range(len(parts))}
     above -= set(wanted)
     everything = sorted({*wanted, *above, *known})
-    scans = scan_all(config, everything)
-    here_now, there_now = on_sides(config, remote, everything, scans)
+    here_now, there_now = on_sides(config, rules, remote, everything)
     wanted += sorted(above & (here_now | there_now))
     picked.gone = known - here_now - there_now
     for p in wanted:
         here, there = p in here_now, p in there_now
-        if here and there:
+        if rule := rules.holds_back(p):
+            picked.ruled_out[p] = rule
+        elif here and there:
             picked.paths.append(p)
         elif not here and not there:
             if p == only or p in projects.names:
@@ -1031,7 +1025,7 @@ def pick(config, remote, projects, only, known, mine_wins):
         else:
             picked.paths.append(p)
             picked.one_sided[p] = config.root if here else config.remote_root
-    picked.found = merged(scans[p] for p in picked.paths)
+    picked.found = scan(rules, picked.paths)
     return picked
 
 
@@ -1050,7 +1044,8 @@ class Options:
 def sync(options, only=None):
     """only: this project, or a part of one, instead of all that this machine syncs."""
     config = Config()
-    projects = Projects(config)
+    rules = Rules(config)
+    projects = Projects(config, rules)
     if not projects.names and not projects.everything:
         die(f"no projects tracked yet. `srcsync track PROJECT`, or put * in {projects.path} for everything.")
     if not os.path.isdir(config.root):
@@ -1062,14 +1057,14 @@ def sync(options, only=None):
     synced_before = known | {only} if part and projects.covering(only) in known else known
     remote = Remote(config)
     started = time.time()
-    picked = pick(config, remote, projects, only, synced_before, options.mine_wins)
+    picked = pick(config, rules, remote, projects, only, synced_before, options.mine_wins)
     if not picked.paths:
         show_left_out(config, picked)
         say()
         die("nothing to sync", 1)
     say(f"{len(picked.paths)} projects, {len(picked.found.ignored)} paths ignored ({time.time() - started:.1f} s)")
-    write_profile(config, remote, picked, options.mine_wins)
-    met = rules_met(config, picked.found.ignored)
+    write_profile(config, rules, remote, picked, options.mine_wins)
+    met = rules_met(picked.found.ignored)
     settled = {}  # git indexes that were only looked at on one side -> the other side, which wins
 
     def settle(path):
@@ -1084,7 +1079,7 @@ def sync(options, only=None):
 
     def review(plan):
         show_plan(plan, picked.paths, settled, newer_on_remote(config, remote, plan.replaces) if plan.replaces else {}, options.verbose)
-        show_large(config, remote, plan, picked, options.verbose)
+        show_large(config, rules, remote, plan, picked, options.verbose)
         show_new_rules(met, met if seen is None else seen)
         show_left_out(config, picked)
         if plan.conflicts:
@@ -1128,7 +1123,7 @@ def sync(options, only=None):
 
 def keep(name, side):
     config = Config()
-    projects, name = Projects(config), config.project(name)
+    projects, name = Projects(config, Rules(config)), config.project(name)
     if not projects.covering(name):
         die(f"{name} isn't tracked here. This machine tracks: {projects}")
     say(f"{name}: {'this machine' if side == 'mine' else 'the remote'} wins what both changed")
@@ -1137,17 +1132,14 @@ def keep(name, side):
 
 def track(names):
     config = Config()
-    projects, names = Projects(config), [config.project(n) for n in names]
+    rules = Rules(config)
+    projects, names = Projects(config, rules), [config.project(n) for n in names]
     lock()
-    here, there = on_sides(config, Remote(config), names)
+    here, there = on_sides(config, rules, Remote(config), names)
     known, code = load_set("known") or set(), 0
-    stay = read_ignore_file(config.root, "")
     for name in names:
-        parts = name.split("/")
-        never = config.never_within(name)
-        rule = next(filter(None, (which(stay, "/".join(parts[:n + 1])) for n in range(len(parts)))), None)
-        if never or rule:
-            say(f"{name}: not tracked, {f'{never} is never synced' if never else f'it is ignored on every machine ({rule})'}")
+        if rule := rules.holds_back(name):
+            say(f"{name}: not tracked, {rule if isinstance(rule, Never) else f'it is ignored on every machine ({rule})'}")
             code = 1
         elif name not in here | there:
             say(f"{name}: neither here nor on remote")
@@ -1165,7 +1157,7 @@ def track(names):
 
 def untrack(names):
     config = Config()
-    projects, code = Projects(config), 0
+    projects, code = Projects(config, Rules(config)), 0
     for name in [config.project(n) for n in names]:
         if name in projects.names:
             projects.change(remove=name)
@@ -1186,10 +1178,11 @@ def untrack(names):
 def delete(names, yes):
     """The remote's copy, for good. Never what is here: that is the user's own rm."""
     config = Config()
-    projects, names = Projects(config), [config.project(n) for n in names]
+    rules = Rules(config)
+    projects, names = Projects(config, rules), [config.project(n) for n in names]
     lock()
     remote, known, code = Remote(config), load_set("known") or set(), 0
-    here, there = on_sides(config, remote, names)
+    here, there = on_sides(config, rules, remote, names)
     for name in names:
         if name in here:
             say(f"{name}: still here. Delete the folder here first, then the remote's copy with `srcsync delete {name}`.")
@@ -1217,8 +1210,9 @@ def delete(names, yes):
 
 def ls():
     config = Config()
-    projects = Projects(config)
-    there, here = ({n for n in names if not config.never(n)} for names in (Remote(config).listing(), config.here()))
+    rules = Rules(config)
+    projects = Projects(config, rules)
+    there, here = ({n for n in names if not rules.never.which(n)} for names in (Remote(config).listing(), config.here()))
     picked = {p.split("/")[0] for p in projects.among(there | here)}
     for name in sorted(there | here | picked):
         where = "here and on remote" if name in here and name in there else "here" if name in here else "remote" if name in there else "gone"
@@ -1229,42 +1223,35 @@ def ls():
 
 def ignores():
     config = Config()
-    for p, rule in sorted(merged(scan_all(config, Projects(config).among(config.here())).values()).ignored.items()):
+    rules = Rules(config)
+    for p, rule in sorted(scan(rules, Projects(config, rules).among(config.here())).ignored.items()):
         say(f"{p}\t{rule}")
     return 0
 
 
 def why(names):
-    """Answers from the same scan a run uses, so the two can't disagree."""
     config = Config()
-    projects = Projects(config)
+    rules = Rules(config)
+    projects = Projects(config, rules)
     for argument in names:
         full = os.path.abspath(argument)
         full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
         rel = os.path.relpath(full, config.root)
-        if rel.startswith("..") or rel == ".":
+        top = rel.split("/")[0]
+        if top == ".." or rel == ".":
             say(f"{argument}: not inside {config.root}")
-            continue
-        parts = rel.split("/")
-        project = projects.covering(rel)
-        if never := config.never_within(rel):
-            say(f"ignored  {rel}  ({never} is never synced)")
+        elif rule := rules.holds_back(rel):
+            say(f"ignored  {rel}  ({rule})")
         elif not os.path.lexists(full):
             say(f"{rel}: no such file here")
-        elif project is None:
-            rule = which(read_ignore_file(config.root, ""), parts[0])
-            say(f"ignored  {rel}  ({rule})" if rule else
-                f"ignored  {rel}  ({parts[0]} isn't tracked on this machine: `srcsync track {parts[0]}`)")
+        elif not projects.covering(rel):
+            say(f"ignored  {rel}  ({top} isn't tracked on this machine: `srcsync track {top}`)")
         else:
-            found = scan(config, project)
-            if rule := found.rule_for(rel):
-                say(f"ignored  {rel}  ({rule})")
-                continue
             by_git = subprocess.run(["git", "-C", os.path.dirname(full), "check-ignore", "-q", full], capture_output=True, check=False).returncode == 0
             say(f"synced   {rel}" + ("  (git ignores it, but srcsync doesn't follow .gitignore)" if by_git else ""))
-            below = sorted(p for p in found.ignored if p.startswith(rel + "/"))
-            for p in below[:15]:
-                say(f"  ignored  {p}  ({found.ignored[p]})")
+            below = sorted(scan(rules, [rel]).ignored.items())
+            for path, rule in below[:15]:
+                say(f"  ignored  {path}  ({rule})")
             if len(below) > 15:
                 say(f"  and {len(below) - 15} more below it are ignored: `srcsync ignores`")
     return 0
