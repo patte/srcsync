@@ -42,7 +42,7 @@ def on_this_mac():
     check("the hub has what travels", have == [".git", ".gitignore", "local", "local/notes.md", "one.txt"], have)
     code, out = mac(srcsync)
     check("second run: nothing to do", code == 0 and "nothing to do" in out, out)
-    must(B, "srcsync add macproj && srcsync && cd ~/src/macproj && git status >/dev/null && echo two >> one.txt && git commit -q -am 'second, on b' && srcsync")
+    must(B, "srcsync track macproj && srcsync && cd ~/src/macproj && git status >/dev/null && echo two >> one.txt && git commit -q -am 'second, on b' && srcsync")
     code, out = mac("cd macproj && git status >/dev/null && git diff >/dev/null; cd .. && " + srcsync)
     check("b committed, the Mac only looked: exit 0, on b's commit",
           code == 0 and "left alone" not in out and mac("git -C macproj log -1 --format=%H")[1] == must(B, "cd ~/src/macproj && git log -1 --format=%H"), out)

@@ -9,7 +9,7 @@ def combined():
     baseline()
     must(A, "echo new > ~/src/proj1/new.txt")
     hub_before = tree(HUB, "proj1")
-    outs = {o: sync(A, o) for o in ("-vn", "-nv", "-n -v", "--dry --verbose", "-ynv", "-qvn")}
+    outs = {o: sync(A, o) for o in ("-vn", "-nv", "-n -v", "--dry-run --verbose", "-ynv", "-qvn")}
     check("-vn and its like: list every file, change nothing", all(code == 0 and "      proj1/new.txt" in out and "dry run" in out for code, out in outs.values())
           and tree(HUB, "proj1") == hub_before, outs)
     code, out = terminal(A, "srcsync -yq")
@@ -24,11 +24,14 @@ def mistakes():
     baseline()
     must(A, "echo new > ~/src/proj1/new.txt")
     hub_before = tree(HUB, "proj1")
-    for arguments, says in (("-x", "-x"), ("--mine", "--mine"), ("-n ls", "ls"), ("sycn", "sycn"), ("add", "PROJECT"), ("keep proj1", "mine|theirs"),
+    for arguments, says in (("-x", "-x"), ("--mine", "--mine"), ("-n ls", "ls"), ("sycn", "sycn"), ("track", "PROJECT"), ("keep proj1", "mine|theirs"),
                             ("keep proj1 ours", "ours"), ("ls proj1", "proj1"), ("why", "PATH"), ("delete -n proj1", "-n")):
         code, out = sh(A, "srcsync " + arguments)
         check(f"`srcsync {arguments}`: named, with the usage, exit 3", code == 3 and says in out and "usage: srcsync" in out and "Traceback" not in out, out)
-    check("nothing was synced", tree(HUB, "proj1") == hub_before)
+    for command, instead in (("add proj2", "untrack"), ("rm proj1", "untrack")):
+        code, out = sh(A, "srcsync " + command)
+        check(f"`srcsync {command}`: no such command, the ones there are get named", code == 3 and "invalid choice" in out and "track" in out and instead in out, out)
+    check("nothing was synced, and the list is as it was", tree(HUB, "proj1") == hub_before and must(A, "cat ~/.config/srcsync/projects") == "*\n")
     for arguments in ("-h", "--help", "help"):
         code, out = sh(A, "srcsync " + arguments)
         check(f"`srcsync {arguments}` explains everything", code == 0 and all(w in out for w in ("--mine-wins", "-q, --quiet", "srcsync delete", "Exit code")), out)
@@ -43,10 +46,10 @@ def files_that_cannot_be_written():
     """What srcsync remembers is replaced whole or not at all."""
     baseline()
     must(B, "printf '# mine\\nproj1\\n' > ~/.config/srcsync/projects")
-    code, out = sh(B, "ulimit -f 0; srcsync rm proj1")
+    code, out = sh(B, "ulimit -f 0; srcsync untrack proj1")
     check("a full disk while the list is written: it says so, the list is as it was", code == 3 and "can't write" in out and "Traceback" not in out
           and must(B, "cat ~/.config/srcsync/projects") == "# mine\nproj1\n", out)
-    must(B, "mkdir -p ~/dotfiles && mv ~/.config/srcsync/projects ~/dotfiles/ && ln -s ~/dotfiles/projects ~/.config/srcsync/projects && srcsync add proj2")
+    must(B, "mkdir -p ~/dotfiles && mv ~/.config/srcsync/projects ~/dotfiles/ && ln -s ~/dotfiles/projects ~/.config/srcsync/projects && srcsync track proj2")
     check("a list that is a link stays one", must(B, "readlink ~/.config/srcsync/projects").strip().endswith("dotfiles/projects")
           and must(B, "cat ~/dotfiles/projects") == "# mine\nproj1\nproj2\n")
 
@@ -56,7 +59,7 @@ def fresh_dry_run():
     """-n changes nothing, Unison's memory included."""
     baseline()
     must(A, "rm ~/src/proj1/file1.txt")
-    code, out = sync(A, "-n --fresh")
-    check("-n --fresh: without the memory the deleted file would come back", code == 0 and "from remote" in out, out)
+    code, out = sync(A, "-n --first-sync")
+    check("-n --first-sync: without the memory the deleted file would come back", code == 0 and "from remote" in out, out)
     code, out = sync(A)
     check("the plain run after it still knows that it was deleted here", code == 0 and "1 deletion on remote" in out and sh(HUB, "test -e /src/proj1/file1.txt")[0] != 0, out)

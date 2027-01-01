@@ -182,6 +182,6 @@ def not_inside_git():
 def nested_pick():
     """A nested pick takes the ignore files above it along."""
     keep_repo()
-    must(B, "srcsync add grp/inner keep && srcsync")
+    must(B, "srcsync track grp/inner keep && srcsync")
     check("a nested pick gets the ignore file above it, and obeys it",
           must(B, "cd ~/src && find grp -type f | LC_ALL=C sort").split() == ["grp/.srcsyncignore", "grp/inner/i.txt"], must(B, "find ~/src/grp"))

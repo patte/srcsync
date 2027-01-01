@@ -84,10 +84,10 @@ def keep_is_a_sync():
     check("what a staged is still staged there", staged(A) == want, staged(A))
 
     must(A, "mkdir -p ~/src/group/x ~/src/group/y && echo 1 | tee ~/src/group/x/f ~/src/group/y/f && srcsync")
-    must(B, "srcsync add group/x && srcsync")
+    must(B, "srcsync track group/x && srcsync")
     for name in ("group", "nosuch"):
         code, out = sh(B, f"srcsync keep {name} mine")
-        check(f"`keep {name}`, which b didn't pick: refused, with what it did pick", code not in (0, 1) and f"{name} isn't synced here" in out and "group/x" in out, out)
+        check(f"`keep {name}`, which b didn't pick: refused, with what it did pick", code not in (0, 1) and f"{name} isn't tracked here" in out and "group/x" in out, out)
     check("nothing came along", sh(B, "test -e ~/src/group/y")[0] != 0)
 
 
@@ -126,7 +126,7 @@ def in_a_nested_project():
     baseline()
     must(A, "mkdir -p ~/src/group/g && cd ~/src/group/g && for p in inner other; do mkdir $p && (cd $p && git init -q && echo $p > f.txt "
             "&& git add -A && git commit -q -m $p); done; srcsync")
-    code, out = sh(B, "srcsync add group/g/inner && srcsync")
+    code, out = sh(B, "srcsync track group/g/inner && srcsync")
     found = sorted(must(B, "cd ~/src && find group -not -path '*/.git/*'").split())
     check("b picks group/g/inner and gets only that", code == 0 and found == ["group", "group/g", "group/g/inner", "group/g/inner/.git",
                                                                             "group/g/inner/f.txt"], out + str(found))

@@ -2,18 +2,18 @@
 """srcsync: sync this machine's projects in ~/src with the remote, through Unison.
 
   srcsync                     show what will be synced, ask, then sync
-      -n, --dry               only show it, change nothing
+      -n, --dry-run           only show it, change nothing
       -y, --yes               don't ask (also what happens when no one is at a terminal)
       -v, --verbose           also list every file
       -q, --quiet             no progress line
       -i, --interactive       ask about every conflict: mine, theirs, skip, or show the difference
       --mine-wins             for a first sync against a copy: where the two differ this machine's
                               version wins, and what only the remote has inside a project is removed there
-      --fresh                 without Unison's memory of the last sync (after a machine was rolled
-                              back): everything is compared anew
+      --first-sync            as if it were the first one, without Unison's memory of the last (after a
+                              machine was rolled back): every difference counts as changed on both
   srcsync ls                  the projects on the remote and here
-  srcsync add PROJECT...      start syncing a project here; one that is missing on a side is copied there
-  srcsync rm PROJECT...       stop syncing a project here; both copies stay
+  srcsync track PROJECT...    sync a project here; where it is missing, the next run copies it
+  srcsync untrack PROJECT...  stop syncing a project here; both copies stay
   srcsync delete PROJECT...   delete the remote's copy of a project that was deleted here; asks first (-y: doesn't)
   srcsync keep PROJECT mine|theirs
                               after a conflict: one side wins for what both changed in PROJECT
@@ -806,7 +806,7 @@ def gave_up(plan):
             say(problem)
     say("Log: " + os.path.join(STATE, "unison.log"))
     if any("archive" in line.lower() for line in plan.last):
-        say("If this machine was rolled back: `srcsync --fresh` compares everything anew.")
+        say("If this machine was rolled back: `srcsync --first-sync` compares everything as if for the first time.")
     return max(plan.code, 3)
 
 
@@ -935,7 +935,7 @@ def pick(config, remote, projects, only, known, mine_wins):
             picked.paths.append(p)
         elif not here and not there:
             if p == only or p in projects.names:
-                picked.notes.append(f"{p}: neither here nor on remote. `srcsync rm {p}` takes it off this machine's list.")
+                picked.notes.append(f"{p}: neither here nor on remote. `srcsync untrack {p}` takes it off this machine's list.")
         elif p in known:
             (picked.deleted_there if here else picked.deleted_here).append(p)
         elif there and mine_wins:
@@ -946,12 +946,12 @@ def pick(config, remote, projects, only, known, mine_wins):
     if picked.deleted_here:
         picked.notes.append(f"""deleted here, the remote keeps its copy: {', '.join(picked.deleted_here)}
   srcsync delete NAME   delete it on the remote too
-  srcsync rm NAME       keep it there, stop mentioning it here
-  srcsync add NAME      get it back""")
+  srcsync untrack NAME  keep it there, stop mentioning it here
+  srcsync track NAME    get it back""")
     if picked.deleted_there:
         picked.notes.append(f"""deleted on the remote, still here: {', '.join(picked.deleted_there)}
-  srcsync add NAME      put it back on the remote
-  srcsync rm NAME       keep it here only
+  srcsync track NAME    put it back on the remote
+  srcsync untrack NAME  keep it here only
   or delete the folder here too""")
     if only_there:
         # Only what is here is made the same on the remote: a project the remote alone has may be another machine's.
@@ -966,13 +966,13 @@ def pick(config, remote, projects, only, known, mine_wins):
 
 @dataclass
 class Options:
-    dry: bool = False
+    dry_run: bool = False
     yes: bool = False
     verbose: bool = False
     quiet: bool = False
     interactive: bool = False  # ask about every conflict
     mine_wins: bool = False
-    fresh: bool = False
+    first_sync: bool = False
     winner: str = None  # 'mine' or 'theirs', for what both sides changed
 
 
@@ -981,11 +981,11 @@ def sync(options, only=None):
     config = Config()
     projects = Projects(config)
     if not projects.names and not projects.everything:
-        die(f"no projects picked. `srcsync add PROJECT`, or put * in {projects.path} for everything.")
+        die(f"no projects tracked yet. `srcsync track PROJECT`, or put * in {projects.path} for everything.")
     if not os.path.isdir(config.root):
         die(f"{config.root} doesn't exist")
     lock()
-    name = uuid.uuid4().hex if options.fresh else machine_id()
+    name = uuid.uuid4().hex if options.first_sync else machine_id()
     known, seen = load_set("known") or set(), load_set("rules")
     part = only and projects.covering(only) != only
     synced_before = known | {only} if part and projects.covering(only) in known else known
@@ -1015,7 +1015,7 @@ def sync(options, only=None):
         show_new_rules(picked.found.ignored, picked.found.ignored.values() if seen is None else seen)
         for note in picked.notes:
             say(note)
-        if options.dry:
+        if options.dry_run:
             return False
         # A script gets what it asked for.
         unattended = options.yes or not (sys.stdin.isatty() and sys.stdout.isatty())
@@ -1025,7 +1025,7 @@ def sync(options, only=None):
     if not plan.finished and not plan.declined:
         return gave_up(plan)
     changes = plan.to_remote or plan.from_remote
-    if options.dry:
+    if options.dry_run:
         say("dry run: nothing changed" if changes or plan.conflicts else "dry run: nothing to do")
         return 0
     if plan.declined:
@@ -1053,12 +1053,12 @@ def keep(name, side):
     config = Config()
     projects, name = Projects(config), config.project(name)
     if not projects.covering(name):
-        die(f"{name} isn't synced here. This machine syncs: {projects}")
+        die(f"{name} isn't tracked here. This machine tracks: {projects}")
     say(f"{name}: {'this machine' if side == 'mine' else 'the remote'} wins what both changed")
     return sync(Options(winner=side, yes=True), only=name)
 
 
-def add(names):
+def track(names):
     config = Config()
     projects, names = Projects(config), [config.project(n) for n in names]
     lock()
@@ -1069,7 +1069,7 @@ def add(names):
         never = next((p for p in parts if config.never(p)), None)
         rule = next(filter(None, (which(stay, "/".join(parts[:n + 1])) for n in range(len(parts)))), None)
         if never or rule:
-            say(f"{name}: not added, {f'{never} is never synced' if never else f'it is ignored on every machine ({rule})'}")
+            say(f"{name}: not tracked, {f'{never} is never synced' if never else f'it is ignored on every machine ({rule})'}")
             code = 1
         elif not config.has(name) and name not in on_remote:
             say(f"{name}: neither here nor on remote")
@@ -1080,19 +1080,19 @@ def add(names):
             if not projects.covering(name):
                 projects.change(remove=name, append=name)
             known.discard(name)  # the next run treats it as new: a side without it gets a copy
-            say(f"{name}: added, `srcsync` brings it over")
+            say(f"{name}: tracked, `srcsync` brings it over")
     save_set("known", known)
     return code
 
 
-def rm(names):
+def untrack(names):
     config = Config()
     projects, code = Projects(config), 0
     for name in [config.project(n) for n in names]:
         if name in projects.names:
             projects.change(remove=name)
         elif not projects.covering(name):
-            say(f"{name}: isn't synced here. This machine syncs: {projects}")
+            say(f"{name}: isn't tracked here. This machine tracks: {projects}")
             code = 1
             continue
         if within := projects.covering(name):
@@ -1101,7 +1101,7 @@ def rm(names):
                 code = 1
                 continue
             projects.change(remove="!" + name, append="!" + name)
-        say(f"{name}: no longer synced here. Its files stay, here and on the remote.")
+        say(f"{name}: no longer tracked here. Its files stay, here and on the remote.")
     return code
 
 
@@ -1144,7 +1144,7 @@ def ls():
     for name in sorted(there | here | picked):
         where = "here and on remote" if name in here and name in there else "here" if name in here else "remote" if name in there else "gone"
         say(f"{'*' if name in picked else ' '} {name:<30} {where}")
-    say(f"* synced by this machine ({projects})" if projects.everything else "* synced by this machine")
+    say(f"* tracked by this machine ({projects})" if projects.everything else "* tracked by this machine")
     return 0
 
 
@@ -1177,7 +1177,7 @@ def why(names):
             stay, _ = read_ignore_file(config.root, "")
             rule = which(stay, parts[0])
             say(f"ignored  {rel}  ({rule})" if rule else
-                f"ignored  {rel}  ({parts[0]} isn't on this machine's list: `srcsync add {parts[0]}`)")
+                f"ignored  {rel}  ({parts[0]} isn't tracked on this machine: `srcsync track {parts[0]}`)")
         else:
             found = scan(config, project)
             synced, reason = found.verdict(rel)
@@ -1207,14 +1207,14 @@ def main(argv):
         return 0
     parser = Parser(prog="srcsync", add_help=False, allow_abbrev=False)
     if not argv or argv[0].startswith("-"):
-        for flags in (("-n", "--dry"), ("-y", "--yes"), ("-v", "--verbose"), ("-q", "--quiet"), ("-i", "--interactive"), ("--mine-wins",), ("--fresh",)):
+        for flags in (("-n", "--dry-run"), ("-y", "--yes"), ("-v", "--verbose"), ("-q", "--quiet"), ("-i", "--interactive"), ("--mine-wins",), ("--first-sync",)):
             parser.add_argument(*flags, action="store_true")
         return sync(Options(**vars(parser.parse_args(argv))))
 
     commands = parser.add_subparsers(metavar="COMMAND", required=True)
     for run in (ls, ignores, defaults):
         commands.add_parser(run.__name__).set_defaults(run=run)
-    for run, what in ((add, "PROJECT"), (rm, "PROJECT"), (delete, "PROJECT"), (why, "PATH")):
+    for run, what in ((track, "PROJECT"), (untrack, "PROJECT"), (delete, "PROJECT"), (why, "PATH")):
         command = commands.add_parser(run.__name__)
         command.add_argument("names", nargs="+", metavar=what)
         command.set_defaults(run=run)

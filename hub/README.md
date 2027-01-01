@@ -84,5 +84,5 @@ Unison here is Debian 13's 2.53. Every Unison from 2.52 on works with every othe
 ## After a machine was rebuilt
 
 Unison keeps its memory of each machine's last sync in `$HUB/unison`. A machine that lost its own half
-of that memory starts over by itself, and one that was rolled back runs `srcsync --fresh` once; nothing
+of that memory starts over by itself, and one that was rolled back runs `srcsync --first-sync` once; nothing
 needs to be deleted here.

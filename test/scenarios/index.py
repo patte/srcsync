@@ -152,7 +152,7 @@ def index_arrived_after_the_repo():
     """git init makes no index; it arrives later, into a .git that b already has."""
     baseline()
     must(A, "mkdir ~/src/late && cd ~/src/late && git init -q && echo one > one.txt && test ! -e .git/index && srcsync")
-    must(B, "srcsync add late && srcsync")
+    must(B, "srcsync track late && srcsync")
     must(A, "cd ~/src/late && git add -A && git commit -q -m one && srcsync")
     must(B, "srcsync")
     check("setup: looking rewrote b's index", look(B, "late"))

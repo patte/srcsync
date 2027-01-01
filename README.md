@@ -21,7 +21,7 @@ done in 6 s: 9 transferred, 0 skipped, 0 failed
 ```
 
 - **Everything needed to continue comes along**: `.git` with its branch, index and stashes,
-  uncommitted changes, untracked files.
+  uncommitted changes, files git doesn't know yet.
 - **What belongs to one machine is ignored**: `node_modules`, build output, caches, and whatever git
   ignores, except a short list that is always synced, such as `local/` and `.env`.
 - **It runs when you run it.** It shows what it will do, asks, and does it. No daemon.
@@ -49,13 +49,13 @@ the command and writes `~/.config/srcsync/config`. It changes nothing that is al
 `--root DIR` syncs another folder than `~/src`, `--copy` copies the command instead of linking it,
 `--git-settings` also sets the [git settings](#git-and-its-index) below.
 
-Then pick what this machine syncs:
+Then choose what this machine tracks:
 
 ```sh
 srcsync ls                               # what the remote has
-srcsync add proj1 group/proj2            # this machine's projects ...
+srcsync track proj1 group/proj2          # this machine's projects ...
 echo '*' > ~/.config/srcsync/projects    # ... or everything
-srcsync rm proj3                         # ... but this one
+srcsync untrack proj3                    # ... but this one
 srcsync
 ```
 
@@ -68,8 +68,8 @@ but that one.
 |---|---|
 | `srcsync` | Show what will be synced, one project per line, ask, then sync. |
 | `srcsync ls` | The projects on the remote and here. |
-| `srcsync add PROJECT` | Start syncing a project here. Where it is missing, the next run copies it. |
-| `srcsync rm PROJECT` | Stop syncing a project here. Deletes nothing. |
+| `srcsync track PROJECT` | Sync a project here. Where it is missing, the next run copies it. |
+| `srcsync untrack PROJECT` | Stop syncing a project here. Deletes nothing. |
 | `srcsync delete PROJECT` | Delete the remote's copy of a project you deleted here. Asks first. |
 | `srcsync keep PROJECT mine\|theirs` | After a conflict: one side wins for what both changed. |
 | `srcsync why PATH` | Is this path synced or ignored, and which rule says so. |
@@ -80,13 +80,13 @@ A plain `srcsync` takes these, also combined (`-vn`):
 
 | | |
 |---|---|
-| `-n`, `--dry` | Show it, change nothing. |
+| `-n`, `--dry-run` | Show it, change nothing. |
 | `-y`, `--yes` | Don't ask. Also what happens when nobody is at a terminal. |
 | `-v`, `--verbose` | List every file. |
 | `-q`, `--quiet` | No progress line. |
 | `-i`, `--interactive` | Ask about every conflict: mine, theirs, skip, or show the difference. |
 | `--mine-wins` | For a first sync against an existing copy, see [below](#the-first-sync-and-starting-over). |
-| `--fresh` | Without Unison's memory of the last sync. |
+| `--first-sync` | As if it were the first one, without Unison's memory of the last. |
 
 What you confirm is what happens: a file that changes while the question is open is left alone.
 
@@ -101,7 +101,7 @@ project, or you said no; `2` single files failed, the rest is synced; `3` or mor
 3. **Everything else is synced**, `.git` included.
 
 **`.env` files and Terraform state usually hold secrets, and they are synced by default.** They go
-to the hub and to every machine that picks the project.
+to the hub and to every machine that tracks the project.
 
 Both lists are settings in `~/.config/srcsync/config`; `srcsync defaults` prints them:
 
@@ -115,7 +115,7 @@ Where a rule belongs depends on what it is about:
 
 | | |
 |---|---|
-| This machine doesn't want a project | `srcsync rm PROJECT`, which writes `projects` |
+| This machine doesn't want a project | `srcsync untrack PROJECT`, which writes `projects` |
 | No machine should sync something | a `.srcsyncignore` |
 | It belongs to one machine and git ignores it anyway | nothing to do |
 
@@ -159,8 +159,8 @@ a repo, each keeps its branch, and the other's file changes arrive as uncommitte
   ```
   deleted here, the remote keeps its copy: proj1
     srcsync delete NAME   delete it on the remote too
-    srcsync rm NAME       keep it there, stop mentioning it here
-    srcsync add NAME      get it back
+    srcsync untrack NAME  keep it there, stop mentioning it here
+    srcsync track NAME    get it back
   ```
 
   `srcsync delete` removes the remote's copy for good. Other machines keep theirs and get the same kind of
@@ -175,7 +175,7 @@ a repo, each keeps its branch, and the other's file changes arrive as uncommitte
   only the remote has inside a project is removed there. Projects only the remote has are left alone
   and named. With `-n` it first shows all of that, including the files that are newer on the remote.
 - **A rebuilt machine** starts over by itself. **A machine rolled back** to an older state is refused
-  by Unison, and `srcsync --fresh` compares everything anew.
+  by Unison, and `srcsync --first-sync` compares everything as if for the first time.
 
 ## Git and its index
 
@@ -208,8 +208,8 @@ export GIT_OPTIONAL_LOCKS=0
   second of the version it knows is missed until it changes again.
 - **All machines log in to the hub as one user.** Each can read the whole synced folder and the
   hub's host key, and by changing `.git/hooks` or `.git/config` in a project it can run code on the others.
-- **Tracked files inside a never-synced folder**, such as a committed `node_modules`, don't travel: git on
-  the other machine shows them as deleted.
+- **Files committed inside a never-synced folder**, such as `node_modules`, don't travel: git on the other
+  machine shows them as deleted.
 - Names that differ only in case, or only in Unicode form, can't both exist on a Mac; they are
   skipped with a message.
 

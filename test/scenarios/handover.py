@@ -80,8 +80,8 @@ def first_and_second_sync():
           code == 0 and {"proj1/debug.log", "proj1/docker-dev/data", "proj3/build", "plain/big.iso", "plain/scratch", "plain/sub/skipme"} <= set(lines)
           and not {"proj1/local", "proj1/.env", "proj3/dist", "plain/sub/scratch"} & set(lines), out)
 
-    code, out = sh(B, "srcsync add proj1")
-    check("b: `srcsync add proj1`", code == 0 and must(B, "cat ~/.config/srcsync/projects").split() == ["proj1"], out)
+    code, out = sh(B, "srcsync track proj1")
+    check("b: `srcsync track proj1`", code == 0 and must(B, "cat ~/.config/srcsync/projects").split() == ["proj1"], out)
     code, out = sync(B)
     check("b: first sync exits 0", code == 0, out)
     top = sorted(must(B, "ls -A ~/src").split())
@@ -154,7 +154,7 @@ def awkward_names():
     have = sorted(p for p in must(HUB, f"cd /src/{q} && find . -mindepth 1 -not -path './.git/*' -printf '%P\\n'").split("\n") if p)
     check("what travels arrived on the hub, what git ignores stayed", have == sorted(NAMES_ON_HUB),
           f"missing: {sorted(set(NAMES_ON_HUB) - set(have))}\nnot expected: {sorted(set(have) - set(NAMES_ON_HUB))}")
-    code, out = sh(B, f"srcsync add {q} && srcsync")
+    code, out = sh(B, f"srcsync track {q} && srcsync")
     check("b adds it by name and gets it", code == 0 and not differ(ODD, containers=(B, HUB)), out + differ(ODD, containers=(B, HUB)))
     code, out = sh(B, f"cd ~/src/{q} && git fsck --full && git --no-optional-locks status --porcelain")
     check("git on b: fsck clean, only the untracked file shows", code == 0 and out.strip() == '?? "my docs/un tracked [1] {x} *.txt"', out)

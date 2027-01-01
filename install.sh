@@ -86,7 +86,7 @@ else
   { printf 'root = %s\nremote = %s\n' "$ROOT" "$REMOTE"; "$here/srcsync" defaults; } > "$config/config"
   did wrote "$config/config"
 fi
-if [ -e "$config/projects" ]; then did kept "$config/projects"; else did note "no projects picked yet"; fi
+if [ -e "$config/projects" ]; then did kept "$config/projects"; else did note "no projects tracked yet"; fi
 
 if [ "$GIT_SETTINGS" = yes ]; then
   echo "git settings"
@@ -106,6 +106,6 @@ cat <<NEXT
 
 next
   srcsync ls                   what the remote has (the first connection asks to accept its host key)
-  srcsync add PROJECT          pick projects, or put * into $config/projects for everything
+  srcsync track PROJECT        track projects, or put * into $config/projects for everything
   srcsync                      sync
 NEXT

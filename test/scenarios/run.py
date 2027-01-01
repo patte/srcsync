@@ -85,9 +85,9 @@ def one_login():
     one("a run that ends in a conflict", B, "srcsync", "left alone")
     one("`srcsync keep`", B, "srcsync keep proj1 mine", "this machine wins")
     one("`srcsync ls`", B, "srcsync ls")
-    one("`srcsync add` of a new project", B, "srcsync add proj2")
+    one("`srcsync track` of a new project", B, "srcsync track proj2")
     must(B, "srcsync && rm -rf ~/src/proj2")
-    one("`srcsync add` that copies a project back", B, "srcsync add proj2", "brings it over")
+    one("`srcsync track` that copies a project back", B, "srcsync track proj2", "brings it over")
 
     # The one connection is closed again, also when the run is cut short.
     sessions = "grep -l 'sshd-sessio[n]' /proc/[0-9]*/cmdline | wc -l"
@@ -203,7 +203,7 @@ def question_left_open():
         return run.returncode, out
 
     baseline()
-    must(B, "srcsync add proj2 && srcsync && srcsync")
+    must(B, "srcsync track proj2 && srcsync && srcsync")
     must(A, "echo 'from a' >> ~/src/proj1/file1.txt")
     code, out = meanwhile(A, lambda: must(B, "rm ~/src/proj2/two.txt && srcsync"))
     check("b deletes a file and syncs meanwhile: not part of a's run", code == 0 and re.search(r"^to remote\n  proj1\s+1$", out, re.MULTILINE) and "1 transferred" in out
@@ -281,7 +281,7 @@ def many_conflicts():
 def one_file_fails():
     """A file that can't be replaced fails alone: the rest arrives, and counts as synced."""
     baseline()
-    must(B, "srcsync add proj2 && srcsync && srcsync")
+    must(B, "srcsync track proj2 && srcsync && srcsync")
     must(B, "cd ~/src/proj1 && cp -p file2.txt /tmp/stamp && printf 'CONTENT 2\n' > file2.txt && touch -r /tmp/stamp file2.txt")
     must(A, "echo 'from a' >> ~/src/proj1/file2.txt && cd ~/src/proj2 && echo 'from a' >> two.txt && git add two.txt && srcsync")
     code, out = sync(B)
@@ -354,7 +354,7 @@ def unreadable_files():
 def state_lost_or_rolled_back():
     """A machine that was rebuilt, and one whose state is older than the hub's."""
     keep_repo()
-    must(B, "srcsync add grp/inner keep && srcsync")
+    must(B, "srcsync track grp/inner keep && srcsync")
     before = tree(HUB, "keep")
     must(B, f"rm -rf {STATE}")
     code, out = sync(B)
@@ -363,18 +363,18 @@ def state_lost_or_rolled_back():
     must(A, "echo later >> ~/src/keep/src/x.txt && srcsync")
     must(B, f"srcsync && rm -rf {STATE} && mv /tmp/old-state {STATE}")
     code, out = sync(B)
-    check("state rolled back on b: Unison refuses, and the way out is named", code >= 2 and "srcsync --fresh" in out, out)
-    code, out = sync(B, "--fresh")
-    check("--fresh goes through", code == 0 and not differ("keep", containers=(B, HUB)), out)
+    check("state rolled back on b: Unison refuses, and the way out is named", code >= 2 and "srcsync --first-sync" in out, out)
+    code, out = sync(B, "--first-sync")
+    check("--first-sync goes through", code == 0 and not differ("keep", containers=(B, HUB)), out)
 
 
 @scenario
 def emptied_here():
     """An emptied project folder is treated like a deleted one."""
     keep_repo()
-    must(B, "srcsync add grp/inner keep && srcsync")
+    must(B, "srcsync track grp/inner keep && srcsync")
     must(B, "find ~/src/keep -mindepth 1 -delete")
     code, out = sync(B)
     check("an emptied folder: left alone with a note, the hub keeps it", code == 1 and "deleted here, the remote keeps its copy: keep\n" in out and tree(HUB, "keep") != "" and "keep/src/x.txt" in hub_files("keep"), out)
-    code, out = sh(B, "rmdir ~/src/keep; srcsync add keep && srcsync")
+    code, out = sh(B, "rmdir ~/src/keep; srcsync track keep && srcsync")
     check("add brings it back", code == 0 and not differ("keep", containers=(B, HUB)), out)

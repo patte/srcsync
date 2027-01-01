@@ -136,7 +136,7 @@ def baseline(b_runs=2):
     fresh()
     must(A, BASE)
     must(A, "srcsync")
-    must(B, "srcsync add proj1" + " && srcsync" * b_runs)
+    must(B, "srcsync track proj1" + " && srcsync" * b_runs)
 
 
 STAGE = "cd ~/src/proj1 && echo 'staged by a' >> file1.txt && git add file1.txt"  # a stages a change

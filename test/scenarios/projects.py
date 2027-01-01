@@ -10,21 +10,21 @@ from scenarios import scenario
 def deleted_project():
     """Deleted on one side: left alone on the other, with a note and the ways out."""
     baseline()
-    must(B, "srcsync add proj2 && srcsync && srcsync")
+    must(B, "srcsync track proj2 && srcsync && srcsync")
     hub_before = tree(HUB, "proj1")
     must(B, "rm -rf ~/src/proj1")
     must(A, f"echo 'edit on a' >> ~/src/proj2/two.txt && {STAGE} && srcsync")
     hub_before = tree(HUB, "proj1")
     code, out = sync(B)
     check("b deleted proj1: exit 1", code == 1, out)
-    check("a note says so, and how to go on", re.search(r"^deleted here, the remote keeps its copy: proj1\n  srcsync delete NAME .*\n  srcsync rm NAME .*\n  srcsync add NAME ", out, re.MULTILINE), out)
+    check("a note says so, and how to go on", re.search(r"^deleted here, the remote keeps its copy: proj1\n  srcsync delete NAME .*\n  srcsync untrack NAME .*\n  srcsync track NAME ", out, re.MULTILINE), out)
     check("the other project still synced", "edit on a" in must(B, "cat ~/src/proj2/two.txt"), out)
     check("the hub keeps proj1, b stays without it", tree(HUB, "proj1") == hub_before and sh(B, "test -e ~/src/proj1")[0] != 0)
     code, out = sync(A)
     check("a: exit 0, still has proj1", code == 0 and not differ("proj1", containers=(A, HUB)), out)
 
-    code, out = sh(B, "srcsync add proj1 && srcsync")
-    check("`srcsync add proj1` brings it back on b", code == 0 and not differ("proj1", containers=(B, HUB)), out + differ("proj1", containers=(B, HUB)))
+    code, out = sh(B, "srcsync track proj1 && srcsync")
+    check("`srcsync track proj1` brings it back on b", code == 0 and not differ("proj1", containers=(B, HUB)), out + differ("proj1", containers=(B, HUB)))
     check("the run shows it", re.search(r"^from remote\n  proj1\s+1$", out, re.MULTILINE), out)
     # What came back is what b and the hub agree on from here: b only looks, a takes its change out of the index.
     check("setup: looking rewrote b's index", look(B) and staged(B).strip())
@@ -34,8 +34,8 @@ def deleted_project():
     code, out = sync(B)
     check("the next run on b exits 0", code == 0 and "deleted" not in out, out)
 
-    code, out = sh(B, "srcsync rm proj1")
-    check("`srcsync rm proj1`: off the list, files stay", code == 0 and must(B, "cat ~/.config/srcsync/projects").split() == ["proj2"]
+    code, out = sh(B, "srcsync untrack proj1")
+    check("`srcsync untrack proj1`: off the list, files stay", code == 0 and must(B, "cat ~/.config/srcsync/projects").split() == ["proj2"]
           and not differ("proj1", containers=(B, HUB)), out)
     must(A, "echo new > ~/src/proj1/after-rm.txt && srcsync")
     code, out = sync(B)
@@ -47,8 +47,8 @@ def deleted_project():
     code, out = sync(A)
     check("missing on the hub: a exits 1 with a note, keeps its copy",
           code == 1 and "deleted on the remote, still here: proj2\n" in out and tree(A, "proj2") == a_before, out)
-    code, out = sh(A, "srcsync add proj2 && srcsync")
-    check("`srcsync add proj2` on a puts it back on the hub", code == 0 and not differ("proj2", containers=(A, HUB)), out)
+    code, out = sh(A, "srcsync track proj2 && srcsync")
+    check("`srcsync track proj2` on a puts it back on the hub", code == 0 and not differ("proj2", containers=(A, HUB)), out)
     code, out = sync(A)
     check("then a's run exits 0", code == 0, out)
 
@@ -58,8 +58,8 @@ def removed_then_wanted_again():
     """rm, then the files go, then the project is wanted again."""
     baseline()
     hub_before = tree(HUB, "proj1")
-    must(B, "srcsync rm proj1 && rm -rf ~/src/proj1")
-    code, out = sh(B, "srcsync add proj1 && srcsync")
+    must(B, "srcsync untrack proj1 && rm -rf ~/src/proj1")
+    code, out = sh(B, "srcsync track proj1 && srcsync")
     check("rm, delete the files, add again: it comes back and the run exits 0",
           code == 0 and not differ("proj1", containers=(B, HUB)) and tree(HUB, "proj1") == hub_before, out)
 
@@ -75,9 +75,9 @@ def deleted_where_everything_syncs():
     check("one note for all three, again at the next run, exit 1",
           all(code == 1 and out.count("the remote keeps its copy") == 1 and "the remote keeps its copy: p3, p4, proj2\n" in out for code, out in outs), outs)
     check("the rest syncs, the hub keeps all three", "still syncing" in must(HUB, "cat /src/proj1/file1.txt") and tree(HUB, "proj2", "p3", "p4") == hub_before)
-    must(A, "srcsync rm proj2")
-    check("`srcsync rm proj2` writes !proj2", must(A, "cat ~/.config/srcsync/projects") == "*\n!proj2\n", must(A, "cat ~/.config/srcsync/projects"))
-    must(A, "srcsync add p3")
+    must(A, "srcsync untrack proj2")
+    check("`srcsync untrack proj2` writes !proj2", must(A, "cat ~/.config/srcsync/projects") == "*\n!proj2\n", must(A, "cat ~/.config/srcsync/projects"))
+    must(A, "srcsync track p3")
     code, out = sync(A)
     check("after rm and add only p4 is left in the note, p3 is back", code == 1 and "keeps its copy: p4\n" in out and not differ("p3", containers=(A, HUB)), out)
     must(A, "srcsync delete -y p4")
@@ -90,7 +90,7 @@ def deleted_where_everything_syncs():
 def left_out():
     """* and !name: everything but that one, on this machine only."""
     baseline()
-    must(B, "srcsync add proj2 && srcsync")
+    must(B, "srcsync track proj2 && srcsync")
     must(A, "mkdir ~/src/go && echo x > ~/src/go/big && printf '# mine\\n*\\n\\n# only on this machine\\n!go\\n' > ~/.config/srcsync/projects "
             "&& cd ~/src/proj1 && git branch go && git switch -q go && mkdir go && echo y > go/main.go")
     code, out = sync(A)
@@ -98,22 +98,22 @@ def left_out():
     settle()
     check("a folder and a branch of that name in a project travel", must(B, "cat ~/src/proj1/go/main.go; cd ~/src/proj1 && git branch --show-current") == "y\ngo\n")
     code, out = sh(A, "srcsync ls; cd ~/src && srcsync why go/big proj1/go; srcsync ignores")
-    check("ls and why say so", re.search(r"^  go +here$", out, re.MULTILINE) and "(everything but go)" in out and "ignored  go/big  (go isn't on this machine's list: `srcsync add go`)" in out
+    check("ls and why say so", re.search(r"^  go +here$", out, re.MULTILINE) and "(everything but go)" in out and "ignored  go/big  (go isn't tracked on this machine: `srcsync track go`)" in out
           and "synced   proj1/go" in out, out)
 
-    must(A, "srcsync rm proj2")
+    must(A, "srcsync untrack proj2")
     must(B, "echo 'from b' >> ~/src/proj2/two.txt && srcsync")
     code, out = sync(A)
-    check("`srcsync rm proj2`: b and the hub go on with it, a's copy stays as it is", code == 0 and "from b" in must(HUB, "cat /src/proj2/two.txt")
+    check("`srcsync untrack proj2`: b and the hub go on with it, a's copy stays as it is", code == 0 and "from b" in must(HUB, "cat /src/proj2/two.txt")
           and "from b" not in must(A, "cat ~/src/proj2/two.txt"), out)
     code, out = sh(A, "srcsync keep proj2 mine")
-    check("`keep proj2` is refused", code > 1 and "proj2 isn't synced here. This machine syncs: everything but go, proj2" in out, out)
-    must(A, "srcsync add proj2")
-    check("`srcsync add proj2` takes the line out again, comments and order stay", must(A, "cat ~/.config/srcsync/projects") == "# mine\n*\n\n# only on this machine\n!go\n",
+    check("`keep proj2` is refused", code > 1 and "proj2 isn't tracked here. This machine tracks: everything but go, proj2" in out, out)
+    must(A, "srcsync track proj2")
+    check("`srcsync track proj2` takes the line out again, comments and order stay", must(A, "cat ~/.config/srcsync/projects") == "# mine\n*\n\n# only on this machine\n!go\n",
           must(A, "cat ~/.config/srcsync/projects"))
     code, out = sync(A)
     check("and the run brings b's change", code == 0 and "from b" in must(A, "cat ~/src/proj2/two.txt"), out)
-    code, out = sh(A, "srcsync rm proj1/sub")
+    code, out = sh(A, "srcsync untrack proj1/sub")
     check("a part of a project can't be left out", code == 1 and "still synced, as a part of proj1" in out, out)
     must(A, "echo '!proj1/sub' >> ~/.config/srcsync/projects")
     code, out = sync(A)
@@ -125,7 +125,7 @@ def deleted_for_good():
     """`srcsync delete`: the remote's copy of what was deleted here."""
     baseline()
     must(A, "mkdir -p ~/src/old/ro ~/src/'my old one' && echo 1 > ~/src/old/ro/f && echo 2 > ~/src/old/g && echo 3 > ~/src/'my old one'/f && chmod 555 ~/src/old/ro && srcsync")
-    must(B, "srcsync add old && srcsync")
+    must(B, "srcsync track old && srcsync")
     code, out = sh(A, "srcsync delete -y old")
     check("still here: refused, nothing is deleted on either side", code == 1 and "still here" in out and not differ("old", containers=(A, HUB)), out)
     must(A, "cd ~/src && chmod -R u+w old && rm -r old 'my old one'")
@@ -144,10 +144,10 @@ def deleted_for_good():
     check("b keeps its copy and learns about it", code == 1 and "deleted on the remote, still here: old\n" in out and must(B, "cat ~/src/old/g") == "2\n", out)
     must(B, "chmod -R u+w ~/src/old && rm -r ~/src/old")
     code, out = sync(B)
-    check("deleted there too, but still on b's list: named, with the way out", code == 1 and "old: neither here nor on remote. `srcsync rm old`" in out, out)
-    must(B, "srcsync rm old")
+    check("deleted there too, but still on b's list: named, with the way out", code == 1 and "old: neither here nor on remote. `srcsync untrack old`" in out, out)
+    must(B, "srcsync untrack old")
     check("then b's run exits 0", sync(B)[0] == 0)
-    must(B, "mkdir ~/src/old && echo new > ~/src/old/f && srcsync add old && srcsync")
+    must(B, "mkdir ~/src/old && echo new > ~/src/old/f && srcsync track old && srcsync")
     code, out = sync(A)
     check("a new project of that name arrives on a like any other", code == 0 and must(A, "cat ~/src/old/f") == "new\n", out)
 
@@ -174,19 +174,19 @@ def names():
     baseline()
     must(B, "printf '# the one I work on\\nproj1\\n\\n# sometimes\\n' > ~/.config/srcsync/projects")
     before, hub_before = must(B, "cat ~/.config/srcsync/projects"), tree(HUB, "proj1", "proj2")
-    for command in ("add {}", "rm {}", "keep {} mine", "delete -y {}"):
+    for command in ("track {}", "untrack {}", "keep {} mine", "delete -y {}"):
         outs = {name: sh(B, "cd ~/src/proj1 && srcsync " + command.format(shlex.quote(name))) for name in (".", "/", "..", "../x", "./proj1", "/etc", "a/../b", "", "!x", "#x")}
         check(f"`srcsync {command.format('NAME')}`: refused for {' '.join(outs)}", all(code > 1 and "is not a project" in out for code, out in outs.values()), outs)
-    code, out = sh(B, "srcsync add node_modules; srcsync add nosuch")
+    code, out = sh(B, "srcsync track node_modules; srcsync track nosuch")
     check("what is never synced or doesn't exist isn't added", "node_modules is never synced" in out and "nosuch: neither here nor on remote" in out, out)
     must(B, "echo proj2 >> ~/src/.srcsyncignore")
-    code, out = sh(B, "srcsync add proj2")
+    code, out = sh(B, "srcsync track proj2")
     check("nor what an ignore file holds back, with the rule", code == 1 and "ignored on every machine (.srcsyncignore: proj2)" in out, out)
     must(B, "rm ~/src/.srcsyncignore")
     check("the list is as it was, and so is the hub", must(B, "cat ~/.config/srcsync/projects") == before and tree(HUB, "proj1", "proj2") == hub_before)
-    must(B, "srcsync add proj2/ && srcsync rm proj1")
+    must(B, "srcsync track proj2/ && srcsync untrack proj1")
     after = must(B, "cat ~/.config/srcsync/projects")
-    check("add and rm change their own line only", after == "# the one I work on\n\n# sometimes\nproj2\n", after)
+    check("track and untrack change their own line only", after == "# the one I work on\n\n# sometimes\nproj2\n", after)
 
 
 @scenario
@@ -194,7 +194,7 @@ def overlapping():
     """A folder and something in it, both picked."""
     baseline()
     must(A, "mkdir -p ~/src/group/x ~/src/group/y && echo 1 | tee ~/src/group/x/f ~/src/group/y/f && srcsync")
-    must(B, "printf 'group/x\\n' > ~/.config/srcsync/projects && srcsync && srcsync add group")
+    must(B, "printf 'group/x\\n' > ~/.config/srcsync/projects && srcsync && srcsync track group")
     code, out = sync(B)
     check("the folder includes it: everything arrives once", code == 0 and not differ("group", containers=(B, HUB)) and re.search(r"^1 projects", out, re.MULTILINE), out)
     must(B, "rm -r ~/src/group/x")
@@ -224,10 +224,10 @@ def nothing_picked():
     for name, content in (("empty", ""), ("holding only a comment", "# nothing\\n\\n")):
         must(A, f"printf '{content}' > ~/.config/srcsync/projects")
         code, out = sync(A)
-        check(f"a projects file that is {name}: refused", code not in (0, 1) and "no projects picked" in out, out)
+        check(f"a projects file that is {name}: refused", code not in (0, 1) and "no projects tracked yet" in out, out)
     must(A, "rm ~/.config/srcsync/projects")
     code, out = sync(A)
-    check("no projects file: refused", code not in (0, 1) and "no projects picked" in out, out)
+    check("no projects file: refused", code not in (0, 1) and "no projects tracked yet" in out, out)
     check("nothing was synced, the hub not even contacted", tree(HUB, "proj1", "proj2") == hub_before and logins() == count)
     must(A, "echo nowhere > ~/.config/srcsync/projects")
     code, out = sync(A)
@@ -244,7 +244,7 @@ def nothing_picked():
 def emptied_on_the_hub():
     """A project folder without anything in it is treated like a deleted one, and doesn't stop the others."""
     baseline()
-    must(B, "srcsync add proj2 && srcsync && srcsync")
+    must(B, "srcsync track proj2 && srcsync && srcsync")
     b_before = tree(B, "proj1")
     must(HUB, "find /src/proj1 -mindepth 1 -delete")
     must(B, "echo 'edit on b' >> ~/src/proj2/two.txt")
@@ -252,5 +252,5 @@ def emptied_on_the_hub():
     check("proj1 emptied on the hub: a note, exit 1, b's proj1 is untouched", code == 1 and "deleted on the remote, still here: proj1\n" in out
           and tree(B, "proj1") == b_before, out)
     check("proj2 syncs", "edit on b" in must(HUB, "cat /src/proj2/two.txt"), out)
-    code, out = sh(B, "srcsync add proj1 && srcsync")
-    check("`srcsync add proj1` puts it back", code == 0 and not differ("proj1", "proj2", containers=(B, HUB)), out)
+    code, out = sh(B, "srcsync track proj1 && srcsync")
+    check("`srcsync track proj1` puts it back", code == 0 and not differ("proj1", "proj2", containers=(B, HUB)), out)
