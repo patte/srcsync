@@ -20,7 +20,7 @@ def new_machine():
     config = must(A, "cat /tmp/home/.config/srcsync/config")
     check("a relative --root becomes a full path, and the folder is made", code == 0 and "root = /tmp/home/code\n" in config and "remote = dev@hub:2222:/src\n" in config
           and sh(A, "test -d /tmp/home/code")[0] == 0, out + config)
-    check("the lists are in the config, commented out", "\n#never = node_modules " in config and "\n#always = local/ " in config, config)
+    check("the list is in the config, commented out", "\n#never = node_modules " in config, config)
     code, out = sh(A, "export HOME=/tmp/home; cd / && ~/.local/bin/srcsync why ~/code/x; ~/.local/bin/srcsync -h")
     check("the linked command runs with it", code == 0 and "code/x" not in out.split("no such file")[0].split("x:")[0] and "srcsync keep" in out, out)
     must(A, "echo proj1 > /tmp/home/.config/srcsync/projects")

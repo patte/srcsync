@@ -117,14 +117,8 @@ def fresh():
     slow(A, None)
     for c in (A, B):
         must(c, f"rm -rf ~/src {STATE} ~/.config/srcsync/projects && mkdir ~/src; "
-                "sed -i -E '/^(never|always|gitignore) *=/d' ~/.config/srcsync/config; git config --global --unset core.checkStat; git config --global --unset core.trustctime; rm -f ~/.config/git/ignore")
+                "sed -i -E '/^never *=/d' ~/.config/srcsync/config; git config --global --unset core.checkStat; git config --global --unset core.trustctime; rm -f ~/.config/git/ignore")
     must(HUB, "find /src /home/srcsync/.unison -mindepth 1 -delete")
-
-
-def follow_gitignore(*containers):
-    """Until the next fresh(): what git ignores isn't synced."""
-    for c in containers:
-        must(c, "echo 'gitignore = yes' >> ~/.config/srcsync/config")
 
 
 BASE = r"""set -e

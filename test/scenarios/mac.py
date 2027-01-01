@@ -31,11 +31,6 @@ def on_this_mac():
     os.makedirs(root)
     with open(os.path.join(local, "config", "projects"), "w") as f:
         f.write("*\n")
-    config = os.path.join(local, "config", "config")
-    with open(config) as f:
-        settings = [line for line in f if not line.startswith("gitignore")]
-    with open(config, "w") as f:
-        f.writelines(settings)
     code, out = mac("mkdir macproj && cd macproj && git init -q -b main && echo one > one.txt && printf 'local/\\nnode_modules/\\n' > .gitignore && "
                     "mkdir local node_modules && echo n > local/notes.md && echo x > node_modules/x.js && git add -A && git commit -q -m one")
     if code != 0:
@@ -56,14 +51,12 @@ def on_this_mac():
     code, out = mac(srcsync + " ls")
     check("`srcsync ls` on the Mac", code == 0 and re.search(r"^\* macproj\s+here and on remote$", out, re.MULTILINE), out)
 
-    # Decomposed names (u + combining dots): git on macOS reports them composed.
-    with open(config, "a") as f:
-        f.write("gitignore = yes\n")
-    mac("cd macproj && echo '*.pdf' >> .gitignore && git commit -q -am pdf")
+    # Decomposed names (u + combining dots): Unison sends them composed.
+    mac("echo '*.pdf' | tee macproj/.srcsyncignore >> macproj/.gitignore")
     for name in ("U\u0308bersicht.pdf", "U\u0308bersicht.txt", "Notf\u00e4lle.pdf", "Notf\u00e4lle.txt"):
         with open(os.path.join(root, "macproj", name), "w") as f:
             f.write("x\n")
-    mac("cd macproj && git add -A && git commit -q -m names")
+    mac("cd macproj && git add -A && git add -f .srcsyncignore && git commit -q -m names")
     code, out = mac(srcsync)
     have = must(HUB, "cd /src/macproj && ls").split()
     check("names with an umlaut, composed or not: the ignored ones stay on the Mac, the tracked ones travel",

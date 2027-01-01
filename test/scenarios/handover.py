@@ -3,7 +3,7 @@ import difflib
 import re
 import shlex
 
-from rig import HUB, STATE, A, B, baseline, check, differ, follow_gitignore, fresh, git_state, look, must, settle, sh, staged, sync, tree
+from rig import HUB, STATE, A, B, baseline, check, differ, fresh, git_state, look, must, settle, sh, staged, sync, tree
 from scenarios import scenario
 
 EVERYTHING = r"""set -e
@@ -124,36 +124,33 @@ ODD = "odd [n] {b} *é"
 
 NAMES = r"""set -e
 mkdir ~/src/'odd [n] {b} *é' && cd ~/src/'odd [n] {b} *é' && git init -q
-printf '*.ign\n' > .gitignore && printf '*.skip\n' > .srcsyncignore
-mkdir -p 'my docs' 'app/[slug]' app/s '{braces}' braces 'café' 'a*b' aXb
+printf '*.skip\n' > .srcsyncignore
+mkdir -p 'my docs' 'app/[slug]' app/s '{braces}' braces 'café' 'a*b' aXb 'a{b,c}d' abd 'x -> y' ' lead'
 echo t > 'my docs/read me.txt' && echo t > 'app/[slug]/page.tsx' && echo t > '{braces}/x.txt' && echo t > 'star*name.txt' && echo t > 'café/ü.txt' && echo t > 'a*b/file.txt'
+# an ignore file in each of these folders holds for that folder alone: these would be held back too if its name weren't taken literally
+for d in 'my docs' 'app/[slug]' '{braces}' 'café' 'a*b' 'a{b,c}d' 'x -> y' ' lead'; do echo '*.ign' > "$d/.srcsyncignore"; done
+for d in app/s braces aXb abd; do echo c > "$d/o é.ign"; done
 git add -A && git commit -q -m names
-# git ignores these: they stay
-mkdir 'app/[slug]/out.ign' && echo i > 'app/[slug]/out.ign/o.js' && echo i > 'app/[slug]/x.ign' && echo i > 'my docs/cache file.ign'
-echo i > '{braces}/y.ign' && echo i > 'star*name.ign' && echo i > 'café/é.ign' && echo i > 'a*b/z.ign' && echo i > 'a{b,c}d.ign' && echo i > 'x -> y.ign'
-# tracked all the same: an ignore that isn't taken literally would hold these back
-echo c > app/s/x.ign && echo c > braces/y.ign && echo c > starXXname.ign && echo c > aXb/z.ign && echo c > abd.ign && echo c > 'x -> z.ign'
-git add -f app/s/x.ign braces/y.ign starXXname.ign aXb/z.ign abd.ign 'x -> z.ign' && git commit -q -m controls
+for d in */ app/*/; do [ ! -e "$d/.srcsyncignore" ] || echo i > "$d/o é.ign"; done
 echo u > 'my docs/un tracked [1] {x} *.txt' && echo s > 'my docs/a b.skip'
 """
 
 
-NAMES_ON_HUB = [".git", ".gitignore", ".srcsyncignore", "a*b", "a*b/file.txt", "aXb", "aXb/z.ign", "abd.ign", "app", "app/[slug]", "app/[slug]/page.tsx",
-                "app/s", "app/s/x.ign", "braces", "braces/y.ign", "café", "café/ü.txt", "my docs", "my docs/read me.txt",
-                "my docs/un tracked [1] {x} *.txt", "star*name.txt", "starXXname.ign", "x -> z.ign", "{braces}", "{braces}/x.txt"]
+IGNORING = [" lead", "a*b", "a{b,c}d", "app/[slug]", "café", "my docs", "x -> y", "{braces}"]
+NAMES_ON_HUB = [".git", ".srcsyncignore", "a*b/file.txt", "aXb", "aXb/o é.ign", "abd", "abd/o é.ign", "app", "app/[slug]/page.tsx", "app/s", "app/s/o é.ign", "braces", "braces/o é.ign",
+                "café/ü.txt", "my docs/read me.txt", "my docs/un tracked [1] {x} *.txt", "star*name.txt", "{braces}/x.txt", *IGNORING, *(d + "/.srcsyncignore" for d in IGNORING)]
 
 
 @scenario
 def awkward_names():
-    """Spaces, brackets, globs, arrows and umlauts are taken literally, also in what git says it ignores."""
+    """Spaces, brackets, globs, arrows and umlauts are taken literally, also in the name of a folder with an ignore file."""
     baseline()
-    follow_gitignore(A, B)
     q = shlex.quote(ODD)
     must(A, NAMES)
     code, out = sync(A)
     check("a syncs a project full of awkward names, exit 0", code == 0, out)
     have = sorted(p for p in must(HUB, f"cd /src/{q} && find . -mindepth 1 -not -path './.git/*' -printf '%P\\n'").split("\n") if p)
-    check("what travels arrived on the hub, what git ignores stayed", have == sorted(NAMES_ON_HUB),
+    check("what travels arrived on the hub, what is ignored stayed", have == sorted(NAMES_ON_HUB),
           f"missing: {sorted(set(NAMES_ON_HUB) - set(have))}\nnot expected: {sorted(set(have) - set(NAMES_ON_HUB))}")
     code, out = sh(B, f"srcsync track {q} && srcsync")
     check("b adds it by name and gets it", code == 0 and not differ(ODD, containers=(B, HUB)), out + differ(ODD, containers=(B, HUB)))
@@ -236,17 +233,13 @@ def first_sync_against_a_copy():
 @scenario
 def worktree_elsewhere():
     """A git worktree points at its repo by absolute path. On a machine with another root (a Mac's /Users/x/src next to
-    a VM's /home/x/src) git fails there, and what it ignores is unknown."""
+    a VM's /home/x/src) git fails there."""
     baseline()
-    follow_gitignore(B)
     must(A, "cd ~/src/proj1 && git worktree add -q .wt/feature -b feature && srcsync")
     must(B, f"rm -rf ~/src {STATE} && mkdir ~/code && sed -i 's|^root = .*|root = ~/code|' ~/.config/srcsync/config && srcsync")
-    must(A, "echo 'from a' >> ~/src/proj1/file1.txt && srcsync")
+    broken = sh(B, "git -C ~/code/proj1/.wt/feature status")[0]
+    must(A, "echo 'from a' >> ~/src/proj1/.wt/feature/file1.txt && srcsync")
     code, out = sync(B)
-    must(B, "sed -i '/^gitignore/d' ~/.config/srcsync/config")
-    must(A, "echo 'from a' >> ~/src/proj1/file2.txt && srcsync")
-    code2, out2 = sync(B)
+    there = must(B, "cat ~/code/proj1/.wt/feature/file1.txt")
     must(B, "rm -rf ~/code && mkdir -p ~/src && sed -i 's|^root = .*|root = ~/src|' ~/.config/srcsync/config")
-    check("a worktree whose repo path doesn't exist here is synced as a plain folder, and the run goes on",
-          code in (0, 1) and "whose repo git can't find here\n  proj1/.wt/feature\n" in out and "from remote" in out, out)
-    check("without following .gitignore nobody asks git there", code2 in (0, 1) and "git can't" not in out2 and "from remote" in out2, out2)
+    check("a worktree whose repo path doesn't exist here is synced like any folder", broken != 0 and code == 0 and "from a" in there, out)

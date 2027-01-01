@@ -19,7 +19,7 @@
                               after a conflict: one side wins for what both changed in PROJECT
   srcsync why PATH...         is this path synced or ignored, and which rule says so
   srcsync ignores             everything that is ignored here, with the rule that says so
-  srcsync defaults            the built-in list of what is never synced, and the settings for following .gitignore
+  srcsync defaults            the built-in list of what is never synced
 
 Exit code: 0 all in sync, 1 something was left alone and is named, 2 single files failed, 3 or more
 the run didn't finish.
@@ -59,9 +59,6 @@ NEVER = [
     "*.tsbuildinfo", "erl_crash.dump", "*.aux", "*.fls", "*.fdb_latexmk", "*.synctex.gz", "project.inlang/cache",
     ".DS_Store",
 ]
-# With gitignore = yes, what git ignores isn't synced either, except for these: name/ is a folder of that name, name a
-# file, a/b the end of a path. `always` in the config replaces the list.
-ALWAYS = ["local/", ".env", ".env.*", "*.tfstate*", ".claude/settings.local.json"]
 IGNORE_FILE = ".srcsyncignore"
 LARGE = 100 << 20  # a new file or folder from this size on is pointed out before it is copied
 CONFIG = os.environ.get("SRCSYNC_CONFIG") or os.path.expanduser("~/.config/srcsync")
@@ -69,10 +66,8 @@ STATE = os.environ.get("SRCSYNC_STATE") or os.path.expanduser("~/.local/state/sr
 
 
 def defaults():
-    """The settings as they go, commented out, into a new config."""
+    """The setting as it goes, commented out, into a new config."""
     say("# never synced (a name at any depth, a/b the end of a path):\n#never = " + " ".join(NEVER))
-    say("# don't sync what git ignores either ...\n#gitignore = yes")
-    say("# ... except for these (name/ is a folder, name a file, a/b the end of a path):\n#always = " + " ".join(ALWAYS))
     return 0
 
 
@@ -110,9 +105,7 @@ class Config:
         self.user, self.host, self.port, self.remote_path = m.groups()
         self.remote_path = self.remote_path.rstrip("/") or "/"
         self.ssh_options = shlex.split(values.get("ssh_options", ""))
-        self.gitignore = values.get("gitignore", "no").lower() in ("yes", "on", "true")
         self.never_names = values["never"].split() if "never" in values else NEVER
-        self.always = values["always"].split() if "always" in values else ALWAYS
         self._never = python_regex("(?:.*/)?(" + ("|".join(map(path_regex, self.never_names)) or "(?!)") + ")")
 
     def never(self, path):
@@ -199,7 +192,7 @@ class Projects:
         """The projects this machine syncs, given the names in the root folder, here or on both sides."""
         found = set(self.names)
         if self.everything:
-            stay, _ = read_ignore_file(self.config.root, "")
+            stay = read_ignore_file(self.config.root, "")
             found |= {n for n in top_level if n not in self.left_out and not self.config.never(n) and not which(stay, n)}
         return sorted(p for p in found if not any(p.startswith(q + "/") for q in found))
 
@@ -387,54 +380,13 @@ def which(rules, rel):
     return next((r for r in rules if python_regex(r.regex).fullmatch(rel)), None)
 
 
-def always_synced(always, entry):
-    """The entry of `always` that syncs this although git ignores it, or None. Git ends a folder's name with a slash."""
-    for pattern in always:
-        if python_regex("(.*/)?" + path_regex(pattern.rstrip("/")) + ("/.*" if pattern.endswith("/") else "")).fullmatch(entry):
-            return pattern
-    return None
-
-
 def read_ignore_file(root, folder):
-    """-> (ignore patterns, keep patterns) of the .srcsyncignore in this folder. With gitignore = yes, a line starting
-    with ! keeps what git ignores."""
-    ignore, keep = [], []
+    """The rules of the .srcsyncignore in this folder."""
     try:
         with open(os.path.join(root, folder, IGNORE_FILE), encoding="utf-8", errors="surrogateescape") as f:
-            lines = list(f)
+            return [Rule(folder, line) for line in map(str.strip, f) if line and not line.startswith("#")]
     except OSError:
-        return ignore, keep
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        (keep if line.startswith("!") else ignore).append(Rule(folder, line.lstrip("!")))
-    return ignore, keep
-
-
-class Unreadable(Exception):
-    """git can't read this repo."""
-
-
-def git_ignored(repo):
-    """Paths git ignores in this repo, as it names them. --no-optional-locks: don't touch the index."""
-    r = subprocess.run(
-        ["git", "-C", repo, "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v2",
-         "-z", "--ignored=matching", "--untracked-files=normal", "--no-renames", "--ignore-submodules=all"],
-        capture_output=True, check=False)
-    if r.returncode != 0:
-        raise Unreadable(r.stderr.decode(errors="replace").strip())
-    return [e[2:] for e in r.stdout.decode("utf-8", "surrogateescape").split("\0") if e.startswith("! ")]
-
-
-def git_rules(repo, entries):
-    """-> {entry: "ignore file: pattern"}: the rule behind each ignored path."""
-    if not entries:
-        return {}
-    r = subprocess.run(["git", "-C", repo, "check-ignore", "-v", "-z", "--stdin"], capture_output=True, check=False,
-                       input="\0".join(entries).encode("utf-8", "surrogateescape"))
-    f = r.stdout.decode("utf-8", "surrogateescape").split("\0")
-    return {f[i + 3]: (f[i], f[i + 2]) for i in range(0, len(f) - 3, 4)}
+        return []
 
 
 INDEX = re.compile(r"(.*/)?\.git/((worktrees|modules)/.*/)?index")  # a repo's, its worktrees' and its submodules'
@@ -467,87 +419,44 @@ def repos_in(root, paths):
 class Scan:
     """What projects hold, as far as a run needs to know. Paths are relative to the root."""
     ignored: dict = field(default_factory=dict)  # path -> the rule that says so
-    kept: dict = field(default_factory=dict)  # path git ignores -> the exception that syncs it
     rules: set = field(default_factory=set)  # of the ignore files
     repos: list = field(default_factory=list)
-    plain: list = field(default_factory=list)  # worktrees and submodules git can't read here
-    broken: dict = field(default_factory=dict)  # project -> why it can't be synced
 
     def add(self, other):
-        for name in ("ignored", "kept", "broken"):
-            getattr(self, name).update(getattr(other, name))
+        self.ignored.update(other.ignored)
         self.rules |= other.rules
         self.repos += other.repos
-        self.plain += other.plain
 
-    def verdict(self, rel):
-        """-> (is it synced, the reason if there is one), from this path or the nearest folder above it."""
-        parts = rel.split("/")
-        for path in ("/".join(parts[:n]) for n in range(len(parts), 0, -1)):
-            if path in self.ignored:
-                return False, self.ignored[path]
-            if path in self.kept:
-                return True, self.kept[path]
-        return True, None
+    def rule_for(self, rel):
+        """The rule that keeps this path, or a folder above it, from being synced, or None."""
+        return next((self.ignored[p] for p in (rel[:i] for i, c in enumerate(rel + "/") if c == "/") if p in self.ignored), None)
 
 
 def scan(config, project):
     root, found = config.root, Scan()
-    ignore, keep = [], []
     parts = project.split("/")
-    for depth in range(len(parts)):  # the ignore files above the project
-        i, k = read_ignore_file(root, "/".join(parts[:depth]))
-        ignore, keep = ignore + i, keep + k
-    found.rules.update(ignore)
+    above = [rule for depth in range(len(parts)) for rule in read_ignore_file(root, "/".join(parts[:depth]))]
+    found.rules.update(above)
     top = os.path.join(root, project)
     if not os.path.isdir(top) or os.path.islink(top):
         return found
-    inherited = {project: (ignore, keep)}
+    inherited = {project: above}
     for dirpath, dirnames, filenames in os.walk(top):
         rel = os.path.relpath(dirpath, root)
-        ignore, keep = inherited.pop(rel)
-        i, k = read_ignore_file(root, rel)
-        ignore, keep = ignore + i, keep + k
-        found.rules.update(i)
+        own = read_ignore_file(root, rel)
+        rules = inherited.pop(rel) + own
+        found.rules.update(own)
         for name in dirnames + filenames:
-            rule = None if config.never(os.path.join(rel, name)) else which(ignore, os.path.join(rel, name))
+            rule = None if config.never(os.path.join(rel, name)) else which(rules, os.path.join(rel, name))
             if rule:
                 found.ignored[os.path.join(rel, name)] = str(rule)
         if ".git" in dirnames:
             found.repos.append(rel)
-        if config.gitignore and (".git" in dirnames or ".git" in filenames):
-            try:
-                ask_git(config, found, rel, keep)
-            except Unreadable as error:
-                if ".git" in dirnames:
-                    # An incomplete list would sync what should be ignored.
-                    found.broken[project] = f"git can't read {rel} ({error})"
-                    return found
-                found.plain.append(rel)  # it names its repo by a path this machine may not have
         dirnames[:] = [d for d in dirnames
                        if d != ".git" and not config.never(os.path.join(rel, d)) and os.path.join(rel, d) not in found.ignored]
         for d in dirnames:
-            inherited[os.path.join(rel, d)] = (ignore, keep)
+            inherited[os.path.join(rel, d)] = rules
     return found
-
-
-def ask_git(config, found, rel, keep):
-    """Sorts what git ignores in the repo at rel into ignored and kept."""
-    repo, skip = os.path.join(config.root, rel), []
-    for entry in git_ignored(repo):
-        path = os.path.join(rel, entry.rstrip("/"))
-        always, rule = always_synced([*config.always, IGNORE_FILE], entry), which(keep, path)
-        if always:
-            found.kept[path] = f"{always} is always synced"
-        elif rule:
-            found.kept[path] = f"!{rule.pattern} in {rule.file}"
-        else:
-            skip.append(entry)
-    rules = git_rules(repo, skip)
-    for entry in skip:
-        source, pattern = rules.get(entry, ("git", "?"))
-        source = source if os.path.isabs(source) else os.path.normpath(os.path.join(rel, source))
-        found.ignored.setdefault(os.path.join(rel, entry.rstrip("/")), f"{source}: {pattern}")
 
 
 def scan_all(config, projects):
@@ -1022,7 +931,6 @@ def show_conflicts(conflicts, paths):
 
 def show_left_out(config, picked):
     """The projects that don't take part, and the ways out."""
-    section("synced as plain folders: worktrees and submodules whose repo git can't find here", sorted(picked.found.plain))
     section("deleted here, still on the remote", picked.deleted_here, [
         ("(do nothing)", "stays deleted", "stays, shown again next time"),
         ("srcsync track NAME", "copied back", "stays"),
@@ -1039,7 +947,6 @@ def show_left_out(config, picked):
         ("srcsync untrack NAME", "not copied", "stays"),
         ("srcsync delete NAME", "not copied", "deleted for good")])
     section("nothing to sync, neither here nor on the remote", [f"{p}   `srcsync untrack {p}` takes it off this machine's list" for p in picked.nowhere])
-    section("left out this time", [f"{p}   {reason}" for p, reason in sorted(picked.broken.items())])
 
 
 def rules_met(config, ignored):
@@ -1056,7 +963,7 @@ def show_new_rules(met, seen):
     lines = []
     for rule, path in met.items():
         pattern = rule.split(": ", 1)[-1]
-        says_more = pattern.strip("/").split("/")[-1] != os.path.basename(path) and pattern != "?"
+        says_more = pattern.strip("/").split("/")[-1] != os.path.basename(path)
         if rule not in seen:
             lines.append(path + (f"   ({pattern})" if says_more else ""))
     section("newly ignored", first_lines(lines, 12, ": `srcsync ignores`"))
@@ -1092,11 +999,10 @@ class Picked:
     gone: set = field(default_factory=set)  # synced before, and now neither side has it
     only_there: list = field(default_factory=list)  # left alone by --mine-wins
     nowhere: list = field(default_factory=list)  # on the list, but neither side has it
-    broken: dict = field(default_factory=dict)  # project -> why it can't be synced
     found: Scan = field(default_factory=Scan)
 
     def complete(self):
-        return not (self.deleted_here or self.deleted_there or self.only_there or self.nowhere or self.broken)
+        return not (self.deleted_here or self.deleted_there or self.only_there or self.nowhere)
 
 
 def pick(config, remote, projects, only, known, mine_wins):
@@ -1126,10 +1032,6 @@ def pick(config, remote, projects, only, known, mine_wins):
             picked.paths.append(p)
             picked.one_sided[p] = config.root if here else config.remote_root
     picked.found = merged(scans[p] for p in picked.paths)
-    picked.broken = picked.found.broken
-    for p in picked.broken:
-        picked.paths.remove(p)
-        picked.one_sided.pop(p, None)
     return picked
 
 
@@ -1239,7 +1141,7 @@ def track(names):
     lock()
     here, there = on_sides(config, Remote(config), names)
     known, code = load_set("known") or set(), 0
-    stay, _ = read_ignore_file(config.root, "")
+    stay = read_ignore_file(config.root, "")
     for name in names:
         parts = name.split("/")
         never = config.never_within(name)
@@ -1350,20 +1252,16 @@ def why(names):
         elif not os.path.lexists(full):
             say(f"{rel}: no such file here")
         elif project is None:
-            stay, _ = read_ignore_file(config.root, "")
-            rule = which(stay, parts[0])
+            rule = which(read_ignore_file(config.root, ""), parts[0])
             say(f"ignored  {rel}  ({rule})" if rule else
                 f"ignored  {rel}  ({parts[0]} isn't tracked on this machine: `srcsync track {parts[0]}`)")
         else:
             found = scan(config, project)
-            synced, reason = found.verdict(rel)
-            if not synced:
-                say(f"ignored  {rel}  ({reason})")
+            if rule := found.rule_for(rel):
+                say(f"ignored  {rel}  ({rule})")
                 continue
-            if not config.gitignore and subprocess.run(["git", "-C", os.path.dirname(full), "check-ignore", "-q", full],
-                                                       capture_output=True, check=False).returncode == 0:
-                reason = "srcsync doesn't follow .gitignore"
-            say(f"synced   {rel}" + (f"  (git ignores it, but {reason})" if reason else ""))
+            by_git = subprocess.run(["git", "-C", os.path.dirname(full), "check-ignore", "-q", full], capture_output=True, check=False).returncode == 0
+            say(f"synced   {rel}" + ("  (git ignores it, but srcsync doesn't follow .gitignore)" if by_git else ""))
             below = sorted(p for p in found.ignored if p.startswith(rel + "/"))
             for p in below[:15]:
                 say(f"  ignored  {p}  ({found.ignored[p]})")

@@ -89,7 +89,7 @@ but that one.
 | `srcsync keep PROJECT mine\|theirs` | After a conflict: one side wins for what both changed. |
 | `srcsync why PATH` | Is this path synced or ignored, and which rule says so. |
 | `srcsync ignores` | Everything that is ignored here, with its rule. |
-| `srcsync defaults` | The built-in list of what is never synced, and the settings for [following `.gitignore`](#following-gitignore). |
+| `srcsync defaults` | The built-in list of what is never synced. |
 
 A plain `srcsync` takes these, also combined (`-vn`):
 
@@ -161,21 +161,6 @@ large, and new on the remote
 
   to leave it out: a line /data/dump.sql in proj2/.srcsyncignore
 ```
-
-### Following .gitignore
-
-Two lines in `~/.config/srcsync/config` leave out what git ignores as well, except what `always` names:
-
-```
-gitignore = yes
-always = local/ .env .env.* *.tfstate* .claude/settings.local.json      # the default
-```
-
-Build output and data folders then need no line of their own, but a file that git ignores and you need is missing
-on the other machine. A line such as `!notes.md` in a `.srcsyncignore` syncs it all the same.
-
-Set it on every machine or on none: one that follows `.gitignore` doesn't send back what it changes in files git
-ignores. It knows them from its own repos, so what git ignores only on the remote is still copied here.
 
 ## When both machines changed something
 
