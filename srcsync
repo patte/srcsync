@@ -269,6 +269,11 @@ class Remote:
         """-> [(path, size)] of the files at and below these paths that are synced"""
         return [(path[2:], int(size)) for size, path in self.find(paths, rules.find() + r" -prune -o ! -type d -printf '%s\0%p\0'")]
 
+    def ignore_files(self, paths):
+        """-> [(folder, text)] of the ignore files at and below these paths"""
+        found = self.find(paths, rf"-name .git -prune -o -name {IGNORE_FILE} -type f -printf '%h\0' -exec cat {{}} \; -printf '\0'")
+        return [(folder[2:], text) for folder, text in found]
+
     def read(self, path):
         return self.run("cat -- " + shlex.quote(os.path.join(self.config.remote_path, path)), check=False)
 
@@ -439,9 +444,16 @@ class Rules:
             return self.in_git
         if folder not in self.sets:
             above = self.inside(os.path.dirname(folder)) if folder else self.never
-            own = self.files[folder] = read_ignore_file(self.root, folder)
+            if folder not in self.files:
+                self.files[folder] = read_ignore_file(self.root, folder)
+            own = self.files[folder]
             self.sets[folder] = RuleSet(above.rules + own) if own else above
         return self.sets[folder]
+
+    def learn(self, files):
+        """[(folder, text)]: ignore files that aren't here yet but arrive in this run. They hold for what comes with them."""
+        self.files.update((folder, parse_rules(folder, text.split("\n"))) for folder, text in files)
+        self.sets.clear()
 
     def names(self, path):
         """The rule that holds this path itself back, or None"""
@@ -483,11 +495,15 @@ class Rules:
         return f"-regextype posix-extended ! -path '*/.git/*' {named(False)} ! {named(True)}"
 
 
+def parse_rules(folder, lines):
+    return [Rule(folder, line) for line in map(str.strip, lines) if line and not line.startswith("#")]
+
+
 def read_ignore_file(root, folder):
     """The rules of the .srcsyncignore in this folder."""
     try:
         with open(os.path.join(root, folder, IGNORE_FILE), encoding="utf-8", errors="surrogateescape") as f:
-            return [Rule(folder, line) for line in map(str.strip, f) if line and not line.startswith("#")]
+            return parse_rules(folder, f)
     except OSError:
         return []
 
@@ -1022,11 +1038,13 @@ def pick(config, rules, here, remote, projects, only, known, mine_wins):
     everything = sorted({*wanted, *above, *known})
     here_now, there_now = on_sides(rules, (here, remote), everything)
     wanted += sorted(above & (here_now | there_now))
+    rules.learn(remote.ignore_files(sorted((there_now - here_now).intersection(wanted))))
     picked.gone = known - here_now - there_now
     for p in wanted:
         is_here, is_there = p in here_now, p in there_now
         if rule := rules.holds_back(p):
-            picked.ruled_out[p] = rule
+            if p == only or p in projects.names:
+                picked.ruled_out[p] = rule
         elif is_here and is_there:
             picked.paths.append(p)
         elif not is_here and not is_there:

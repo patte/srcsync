@@ -187,6 +187,27 @@ def not_inside_git():
 
 
 @scenario
+def first_copy():
+    """A project's rules hold for its first copy too, when they are still on the remote."""
+    baseline()
+    must(A, "mkdir -p ~/src/late ~/src/grp/inner/scratch ~/src/proj1/data ~/src/proj1/sub/gen && cd ~/src && touch late/f grp/inner/i.txt grp/inner/scratch/s proj1/data/d proj1/sub/gen/g proj1/sub/gen/keep && srcsync")
+    must(A, "cd ~/src && echo late > .srcsyncignore && echo scratch > grp/.srcsyncignore && echo /data > proj1/.srcsyncignore && printf '# made\\ngen/*\\n!keep' > proj1/sub/.srcsyncignore && srcsync")
+    must(HUB, "truncate -s 130M /src/proj1/data/d")
+    must(B, "srcsync untrack proj1 && rm -r ~/src/proj1 && srcsync track proj1 grp/inner")
+    code, out = sync(B)
+    have = must(B, "cd ~/src && find . -name .git -prune -o -type f -printf '%P\\n' | LC_ALL=C sort").split()
+    check("what they name isn't copied, nor called large", code == 0 and "large" not in out and have == [
+        ".srcsyncignore", "grp/.srcsyncignore", "grp/inner/i.txt", "proj1/.srcsyncignore", "proj1/file1.txt", "proj1/file2.txt", "proj1/file3.txt", "proj1/sub/.srcsyncignore",
+        "proj1/sub/data.txt", "proj1/sub/gen/keep"], f"{out}\n{have}")
+    code, out = sync(B)
+    check("the next run has nothing to do", code == 0 and "nothing to do" in out, out)
+    must(B, "rm -rf ~/src ~/.local/state/srcsync && mkdir ~/src && echo '*' > ~/.config/srcsync/projects")
+    code, out = sync(B)
+    check("a new machine that syncs everything: a project that the root's ignore file names stays there, without a word", code == 0 and "late" not in out
+          and sorted(must(B, "ls -A ~/src").split()) == [".srcsyncignore", "grp", "proj1", "proj2"], out)
+
+
+@scenario
 def synced_all_the_same():
     """A ! line beats every other rule, on both sides."""
     baseline()
