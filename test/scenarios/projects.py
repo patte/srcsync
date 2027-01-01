@@ -276,6 +276,9 @@ def overlapping():
     check("`keep` of a part that was deleted here doesn't bring it back", sh(B, "test -e ~/src/group/x")[0] != 0 and sh(HUB, "test -e /src/group/x/f")[0] == 0, out)
     code, out = sync(B)
     check("the deletion inside the project syncs as always", code == 0 and sh(HUB, "test -e /src/group/x")[0] != 0, out)
+    must(A, "srcsync && cd ~/src/group && rm -r y && echo 1 > xy && srcsync")
+    code, out = sync(B)
+    check("what is left there starts with the name of the part that is gone: it is the folder's", code == 0 and "deleted on the remote" not in out and not differ("group", containers=(B, HUB)), out)
 
 
 @scenario
