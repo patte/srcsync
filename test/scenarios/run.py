@@ -333,6 +333,6 @@ def emptied_here():
     must(B, "srcsync add grp/inner keep && srcsync")
     must(B, "find ~/src/keep -mindepth 1 -delete")
     code, out = sync(B)
-    check("an emptied folder: left alone with a note, the hub keeps it", code == 1 and "keep: deleted here" in out and tree(HUB, "keep") != "" and "keep/src/x.txt" in hub_files("keep"), out)
+    check("an emptied folder: left alone with a note, the hub keeps it", code == 1 and "deleted here, the remote keeps its copy: keep\n" in out and tree(HUB, "keep") != "" and "keep/src/x.txt" in hub_files("keep"), out)
     code, out = sh(B, "rmdir ~/src/keep; srcsync add keep && srcsync")
     check("add brings it back", code == 0 and not differ("keep", containers=(B, HUB)), out)
