@@ -480,6 +480,8 @@ def write_profile(name, config, remote, paths, ignored, extra=()):
     lines += ["ignore = Name " + n for n in NEVER]
     # git rewrites these in place, often at the same size within a second: Unison's fast check misses that.
     lines += ["ignore = Name *_EDITMSG"]
+    # No other rule is meant for what is inside .git: a branch may be called target. (The end: all but *MSG.)
+    lines += [r"ignorenot = Regex (.*/)?\.git/.*([^G]|[^S]G|[^M]SG)"]
     lines += ["ignore = Path " + unison_path(p) for p in sorted(ignored)]
     lines += ["ignore = Regex " + unison_regex(*rule).replace("->", "-[>]") for rule in sorted(getattr(config, "rules", ()))]
     lines += ["path = " + p for p in paths]
@@ -991,7 +993,7 @@ def why(arguments):
             continue
         parts = rel.split("/")
         project = next((p for p in paths if rel == p or rel.startswith(p + "/")), None)
-        name = next((n for n in parts if never(n)), None)
+        name = next((n for n in parts[:parts.index(".git") if ".git" in parts else None] if never(n)), None)
         if name:
             say(f"ignored  {rel}  ({name} is never synced)")
         elif not os.path.lexists(full):

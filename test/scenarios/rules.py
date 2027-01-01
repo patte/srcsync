@@ -1,7 +1,7 @@
 """What is ignored, and how srcsync explains it."""
 import re
 
-from rig import HUB, A, B, check, fresh, must, sh, sync
+from rig import HUB, A, B, baseline, check, differ, fresh, must, sh, sync
 from scenarios import scenario
 
 KEEP = r"""set -e
@@ -114,6 +114,21 @@ def only_on_the_remote():
     check("and a plain run doesn't bring it here", code == 0 and sh(A, "ls ~/src/keep/src/only-remote.bin ~/src/keep/src/x.tmp 2>/dev/null")[1].strip() == "", out)
     must(HUB, "cd /src/keep && rm -rf src/only-remote.bin src/x.tmp 'odd [1].dat'")
     must(A, "echo '!notes.md' > ~/src/keep/.srcsyncignore && srcsync")
+
+
+@scenario
+def not_inside_git():
+    """Branches and worktrees carry names people choose. A rule for a folder of that name is not meant for them."""
+    baseline()
+    must(A, "printf 'go\\nlogs\\nconfig\\n' > ~/src/.srcsyncignore && cd ~/src/proj1 && mkdir logs target && touch logs/x target/x "
+            "&& git switch -q -c target && echo t > t.txt && git add t.txt && git commit -q -m t && git branch feature/go && git branch venv "
+            "&& git worktree add -q .wt/target feature/go && srcsync")
+    code, out = sync(B)
+    check("branches, their history and the config arrive", code == 0 and must(B, "cd ~/src/proj1 && git branch --format='%(refname:short)'").split() == ["feature/go", "main", "target", "venv"]
+          and must(A, "cd ~/src/proj1 && git reflog") == must(B, "cd ~/src/proj1 && git reflog") and not differ("proj1/.git"), out + differ("proj1/.git"))
+    check("the folders of that name don't", sh(B, "ls -d ~/src/proj1/logs ~/src/proj1/target ~/src/proj1/.wt/target")[1].count("No such file") == 3)
+    code, out = sh(A, "cd ~/src/proj1 && srcsync why .git/refs/heads/target .git/refs/heads/feature/go target")
+    check("why says so", out.count("synced   proj1/.git/refs") == 2 and "ignored  proj1/target" in out, out)
 
 
 @scenario
