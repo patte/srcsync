@@ -718,15 +718,14 @@ class Plan:
             self.in_reason = not line.endswith(")")
         elif m := re.match(r"^  partially transferred: (.*)$", line):
             self.problems.append(f"{m.group(1)}: not all of it can be read, the rest was transferred. The next run names the files.")
-        elif m := re.match(r"^\s*(failed|skipped): (.*)$", line):
-            if m.group(1) == "failed":
-                self.failures.append(m.group(2))
-            elif any(m.group(2).startswith(c + " (") for c in self.conflicts):
-                return
-            else:
-                self.skips.append(m.group(2))
+        elif m := re.match(r"^\s*failed: (.*)$", line):
+            self.failures.append(m.group(1))
             self.problems.append(line.strip())
-            self.in_reason = " (" in line and not line.endswith(")")
+        elif m := re.match(r"^\s*skipped: (.*)$", line):  # with the reason in brackets
+            if not any(m.group(1).startswith(c + " (") for c in self.conflicts):
+                self.skips.append(m.group(1))
+                self.problems.append(line.strip())
+                self.in_reason = not line.endswith(")")
         elif line.startswith(("Fatal error", "Failed")):
             self.problems.append(line.strip())
 

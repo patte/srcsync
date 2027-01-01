@@ -417,6 +417,17 @@ def one_file_fails():
 
 
 @scenario
+def brackets_in_a_name():
+    """Unison gives a reason in brackets: those of a file's name aren't the start of one."""
+    baseline()
+    must(A, "cd ~/src/proj1 && echo a | tee 'report (1).pdf' > 'report (2).pdf' && srcsync")
+    must(B, "srcsync && cd ~/src/proj1 && for f in 'report (1).pdf' 'report (2).pdf'; do cp -p \"$f\" /tmp/stamp && echo X > \"$f\" && touch -r /tmp/stamp \"$f\"; done")
+    must(A, "cd ~/src/proj1 && echo more | tee -a 'report (1).pdf' >> 'report (2).pdf' && srcsync")
+    code, out = sync(B)
+    check("two files fail: both are named and counted", code == 2 and all(f"\n  failed: proj1/report ({n}).pdf\n" in out for n in (1, 2)) and " 2 failed" in out, out)
+
+
+@scenario
 def rewrite_unison_cannot_see():
     """Unison's fast check trusts size, time (to the second) and inode. A rewrite it can't see that way is found when
     the file is about to be replaced: then Unison refuses, and the run must say so."""
