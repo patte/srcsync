@@ -48,6 +48,7 @@ import sys
 import tempfile
 import termios
 import time
+import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -331,6 +332,11 @@ class Here:
 CASE = re.IGNORECASE if sys.platform == "darwin" else 0
 
 
+def composed(text):
+    """On a Mac \u00fc can be one letter or u and its dots. Unison takes the two for the same there."""
+    return text if text.isascii() or sys.platform != "darwin" else unicodedata.normalize("NFC", text)
+
+
 def escaped(text):
     """A literal as a regex. In Unison's profiles -> is an arrow, a line's end ends it and a space there is dropped."""
     return "".join("[^/]" if c in "\n\r" else f"[{c}]" if c in "> " else "\\" + c if c in "|()*+?[.^${\\" else c for c in text)
@@ -356,7 +362,7 @@ def name_regex(glob):
 
 def path_regex(glob):
     """The same for a path. ** stands for any folders, or none."""
-    return "/".join(".*" if name == "**" else name_regex(name) for name in glob.split("/")).replace(".*/", "(.*/)?")
+    return "/".join(".*" if name == "**" else name_regex(name) for name in composed(glob).split("/")).replace(".*/", "(.*/)?")
 
 
 @functools.cache
@@ -373,7 +379,7 @@ class Rule:
 
     @functools.cached_property
     def regex(self):
-        below = escaped(self.folder) + "/" if self.folder else ""
+        below = escaped(composed(self.folder)) + "/" if self.folder else ""
         pattern = self.pattern.lstrip("!")
         path = pattern.strip("/")
         return below + ("" if "/" in path or pattern.startswith("/") else "(.*/)?") + path_regex(path)
@@ -420,6 +426,7 @@ class RuleSet:
 
     def which(self, path):
         """The rule that decides about this path, or None when nothing would hold it back"""
+        path = composed(path)
         return next(r for r in self.rules if python_regex(r.regex).fullmatch(path)) if self.any.fullmatch(path) else None
 
 

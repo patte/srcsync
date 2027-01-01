@@ -73,6 +73,19 @@ def on_this_mac():
     check("Target/ and a rule in another case: they stay, and `why` says so", sh(HUB, "ls -d /src/macproj/Target /src/macproj/Docs")[1].count("No such file") == 2
           and "ignored  macproj/Target  (target is never synced)" in out and "ignored  macproj/Docs  (.srcsyncignore: docs)" in out, out)
 
+    # A rule means a name in both its forms, \u00fc as one letter or as u and its dots.
+    folder = os.path.join(root, "macproj", "Bu\u0308ro")
+    os.mkdir(folder)
+    with open(os.path.join(folder, ".srcsyncignore"), "w") as f:
+        f.write("\u00dcbung\nMu\u0308ll\n")
+    for name in ("U\u0308bung", "M\u00fcll", "U\u0308bung 2"):
+        with open(os.path.join(folder, name), "w") as f:
+            f.write("x\n")
+    code, out = mac(f"{srcsync}; {srcsync} why macproj/B*/*")
+    have = must(HUB, "ls /src/macproj/B*").splitlines()
+    check("a rule with an umlaut holds for both forms of it, for Unison and for `why`", have == ["\u00dcbung 2"] and out.count("\nignored  ") == 2
+          and re.search("^synced   macproj/.* 2$", out, re.MULTILINE), f"{out}\n{have!r}")
+
     must(HUB, "find /src/macproj -mindepth 1 -delete")
     code, out = mac(f"{srcsync}; {srcsync} track macproj && {srcsync} && ls macproj")
     check("emptied on the hub, `track` on the Mac: it is copied back there and stays here", code == 0 and "deleted on the remote" in out and "one.txt" in out.split("done in")[-1].split()
