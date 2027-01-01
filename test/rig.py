@@ -18,6 +18,7 @@ failed = []
 
 def sh(container, script, user=None, timeout=900):
     """A bash script in a container, with a login's TERM but no terminal. -> (exit code, output)"""
+    script = "exec 2>&1; " + script  # docker forwards two streams in any order
     command = ["docker", "exec", "-e", "TERM=xterm-256color"] + (["-u", user] if user else [])
     r = subprocess.run(command + [container, "bash", "-c", script], stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False)

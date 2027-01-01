@@ -241,12 +241,12 @@ stty -echo
 printf 'local          srcsync-r...\n'
 for file in one two; do
   printf 'changed  <-?-> changed    proj1/%s  [] ' $file
-  if [ $file = one ]; then sleep 1; printf 'ssh says something\nchanged  <-?-> changed    proj1/%s  [] ' $file; fi
+  if [ $file = one ]; then sleep 1; printf 'ssh says something\nchanged  <-?-> changed    proj1/%s  [] ' $file; touch ~/fake/repeated; fi
   read -r -n 1 answer; sleep 0.3; echo; echo "$file $answer" >> ~/fake/answers
 done
 printf 'Proceed with propagating updates? [] '; read -r -n 1 answer; echo; echo "proceed $answer" >> ~/fake/answers
 exit 3""")
-    out = sh(A, "cd ~ && (sleep 2; echo m; sleep 1; echo t; sleep 1; echo y) | PATH=~/fake:$PATH timeout 30 script -qec 'srcsync -i' /dev/null")[1]
+    out = sh(A, "cd ~ && (until test -e ~/fake/repeated; do sleep 0.1; done; printf 'm\\nt\\ny\\n') | PATH=~/fake:$PATH timeout 30 script -qec 'srcsync -i' /dev/null")[1]
     check("each file is asked about once and gets its own answer", must(A, "cat ~/fake/answers") == "one >\ntwo <\nproceed y\n"
           and out.count("one changed on both") == 1 and out.count("two changed on both") == 1, must(A, "cat ~/fake/answers") + out)
 
