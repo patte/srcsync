@@ -1,0 +1,68 @@
+"""The Mac itself."""
+import os
+import re
+import shlex
+import shutil
+import subprocess
+
+from rig import HUB, RIG, TEST, TOP, B, check, fresh, must, skip, sync
+from scenarios import scenario
+
+
+@scenario
+def on_this_mac():
+    """Python 3.9, Unison 2.54 and macOS against the hub, in test/local only."""
+    local = os.path.join(TEST, "local", RIG)
+    if not shutil.which("unison") or not os.path.exists(os.path.join(local, "config", "config")):
+        return skip("srcsync on this Mac", f"no unison here, or no {local}/config")
+    root, state = os.path.join(local, "src"), os.path.join(local, "state")
+    env = dict(os.environ, SRCSYNC_CONFIG=os.path.join(local, "config"), SRCSYNC_STATE=state, GIT_CONFIG_GLOBAL="/dev/null",
+               GIT_CONFIG_SYSTEM="/dev/null", GIT_AUTHOR_NAME="Test Dev", GIT_AUTHOR_EMAIL="dev@test.invalid",
+               GIT_COMMITTER_NAME="Test Dev", GIT_COMMITTER_EMAIL="dev@test.invalid", TERM="xterm-256color")
+
+    def mac(script, cwd=root):
+        r = subprocess.run(["bash", "-c", script], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        return r.returncode, r.stdout.decode("utf-8", "replace")
+
+    srcsync = "/usr/bin/python3 " + shlex.quote(os.path.join(TOP, "srcsync"))
+    fresh()
+    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(state, ignore_errors=True)
+    os.makedirs(root)
+    with open(os.path.join(local, "config", "projects"), "w") as f:
+        f.write("*\n")
+    code, out = mac("mkdir macproj && cd macproj && git init -q -b main && echo one > one.txt && printf 'local/\\nnode_modules/\\n' > .gitignore && "
+                    "mkdir local node_modules && echo n > local/notes.md && echo x > node_modules/x.js && git add -A && git commit -q -m one")
+    if code != 0:
+        raise RuntimeError(out)
+    version = mac("/usr/bin/python3 --version")[1].strip()
+    code, out = mac(srcsync)
+    check(f"first sync from the Mac ({version}) exits 0", code == 0 and re.search(r"^to remote\n  macproj\s+1$", out, re.MULTILINE), out)
+    have = sorted(must(HUB, "cd /src/macproj && find . -mindepth 1 -not -path './.git/*' -printf '%P\\n'").split())
+    check("the hub has what travels", have == [".git", ".gitignore", "local", "local/notes.md", "one.txt"], have)
+    code, out = mac(srcsync)
+    check("second run: nothing to do", code == 0 and "nothing to do" in out, out)
+    must(B, "srcsync add macproj && srcsync && cd ~/src/macproj && git status >/dev/null && echo two >> one.txt && git commit -q -am 'second, on b' && srcsync")
+    code, out = mac("cd macproj && git status >/dev/null && git diff >/dev/null; cd .. && " + srcsync)
+    check("b committed, the Mac only looked: exit 0, on b's commit",
+          code == 0 and "left alone" not in out and mac("git -C macproj log -1 --format=%H")[1] == must(B, "cd ~/src/macproj && git log -1 --format=%H"), out)
+    code, out = mac("git -C macproj --no-optional-locks status --porcelain")
+    check("clean tree on the Mac", code == 0 and not out.strip(), out)
+    code, out = mac(srcsync + " ls")
+    check("`srcsync ls` on the Mac", code == 0 and re.search(r"^\* macproj\s+here and on remote$", out, re.MULTILINE), out)
+
+    # Decomposed names (u + combining dots): git on macOS reports them composed.
+    mac("cd macproj && echo '*.pdf' >> .gitignore && git commit -q -am pdf")
+    for name in ("U\u0308bersicht.pdf", "U\u0308bersicht.txt", "Notf\u00e4lle.pdf", "Notf\u00e4lle.txt"):
+        with open(os.path.join(root, "macproj", name), "w") as f:
+            f.write("x\n")
+    mac("cd macproj && git add -A && git commit -q -m names")
+    code, out = mac(srcsync)
+    have = must(HUB, "cd /src/macproj && ls").split()
+    check("names with an umlaut, composed or not: the ignored ones stay on the Mac, the tracked ones travel",
+          code == 0 and have == ["Notf\u00e4lle.txt", "local", "one.txt", "\u00dcbersicht.txt"], f"{out}\n{have!r}")
+    code, out = sync(B)
+    status = must(B, "cd ~/src/macproj && git --no-optional-locks status --porcelain")
+    check("b gets them and git there sees a clean tree", code == 0 and "from remote" in out and not status.strip(), out + status)
+    code, out = mac(srcsync)
+    check("the Mac's next run has nothing to do", code == 0 and "nothing to do" in out, out)

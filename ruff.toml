@@ -1,0 +1,5 @@
+target-version = "py39"
+line-length = 150
+
+[lint.isort]
+known-first-party = ["rig", "scenarios"]

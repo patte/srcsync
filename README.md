@@ -177,10 +177,13 @@ export GIT_OPTIONAL_LOCKS=0
 
 ## Tests
 
-17 scenarios: 16 with a hub and two machines in containers, one from the host itself.
+The scenarios in [`test/scenarios/`](test/scenarios) run against real machines: a hub and two machines in
+containers, several such rigs side by side. One scenario runs on the host itself.
 
 ```sh
-test/run.sh up && test/run.sh test && test/run.sh down
+test/run.sh test                 # everything
+test/run.sh test index           # one topic, or one scenario: index.racy_index
+test/run.sh clean                # remove the containers
 ```
 
 ## License
