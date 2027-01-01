@@ -14,7 +14,7 @@
   srcsync ls                  the projects on the remote and here
   srcsync track PROJECT...    sync a project here; where it is missing, the next run copies it
   srcsync untrack PROJECT...  stop syncing a project here; both copies stay
-  srcsync delete PROJECT...   delete the remote's copy of a project that was deleted here; asks first (-y: doesn't)
+  srcsync delete PROJECT...   delete the remote's copy of a project that isn't here (any more); asks first (-y: doesn't)
   srcsync keep PROJECT mine|theirs
                               after a conflict: one side wins for what both changed in PROJECT
   srcsync why PATH...         is this path synced or ignored, and which rule says so
@@ -927,7 +927,8 @@ def show_left_out(config, picked):
     # Only what is here is made the same on the remote: a project the remote alone has may be another machine's.
     section("only on the remote", picked.only_there, [
         ("(do nothing)", "copied by a plain srcsync", "stays"),
-        ("srcsync untrack NAME", "not copied", "stays")])
+        ("srcsync untrack NAME", "not copied", "stays"),
+        ("srcsync delete NAME", "not copied", "deleted for good")])
     section("nothing to sync, neither here nor on the remote", [f"{p}   `srcsync untrack {p}` takes it off this machine's list" for p in picked.nowhere])
     section("left out this time", [f"{p}   {reason}" for p, reason in sorted(picked.broken.items())])
 
@@ -1183,10 +1184,11 @@ def delete(names, yes):
             code = 1
             continue
         if name in there:
-            say(f"{name} on the remote: {remote.describe(name)}" + ("" if name in known else ". It was never synced here."))
+            say(f"{name} on the remote: {remote.describe(name)}")
+            say("Other machines keep their copies." if name in known else "It was never synced here, so this may be the only copy.")
             if not yes and not (sys.stdin.isatty() and sys.stdout.isatty()):
                 die("nothing deleted. Without a terminal to ask at this needs -y")
-            if not yes and ask("delete it there for good? Other machines keep their copies. [y/N] ") not in ("y", "yes"):
+            if not yes and ask("delete it there for good? [y/N] ") not in ("y", "yes"):
                 say("nothing deleted")
                 code = 1
                 continue

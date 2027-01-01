@@ -77,7 +77,7 @@ but that one.
 | `srcsync ls` | The projects on the remote and here. |
 | `srcsync track PROJECT` | Sync a project here. Where it is missing, the next run copies it. |
 | `srcsync untrack PROJECT` | Stop syncing a project here. Deletes nothing. |
-| `srcsync delete PROJECT` | Delete the remote's copy of a project you deleted here. Asks first. |
+| `srcsync delete PROJECT` | Delete the remote's copy of a project that isn't here (any more). Asks first. |
 | `srcsync keep PROJECT mine\|theirs` | After a conflict: one side wins for what both changed. |
 | `srcsync why PATH` | Is this path synced or ignored, and which rule says so. |
 | `srcsync ignores` | Everything that is ignored here, with its rule. |
@@ -136,7 +136,8 @@ scratch             # a name, at any depth below this folder
 ```
 
 A rule holds on both sides: a file that only the remote has and a rule names is neither deleted
-there nor copied here. No rule reaches into `.git`: a branch may be called `target`.
+there nor copied here. Inside `.git` only the one for `.DS_Store` counts: a branch
+may be called `target`.
 
 To see what the rules do:
 

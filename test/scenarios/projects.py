@@ -211,6 +211,22 @@ def brought_back():
 
 
 @scenario
+def deleted_without_ever_being_here():
+    """`srcsync delete` for what only the remote has: possible, with a warning, because nobody here knows where else it is."""
+    baseline()
+    must(HUB, "mkdir -p /src/theirs/sub && echo 1 > /src/theirs/f && echo 2 > /src/theirs/sub/g && chown -R srcsync: /src/theirs")
+    must(A, "mkdir ~/src/ours && echo 1 > ~/src/ours/f && srcsync --mine-wins; rm -r ~/src/ours")
+    code, out = terminal(A, "srcsync delete theirs", "")
+    check("it says that this may be the only copy, and enter means no", code == 1 and re.search(r"^theirs on the remote: \S+, 2 files, last changed \S+\n"
+          r"It was never synced here, so this may be the only copy\.\ndelete it there for good\? \[y/N\] ", out, re.MULTILINE) and sh(HUB, "test -e /src/theirs/f")[0] == 0, out)
+    code, out = terminal(A, "srcsync delete ours theirs", "y", "y")
+    check("one that was synced here has no such warning; y deletes both", code == 0 and "Other machines keep their copies." in out.split("theirs on the remote")[0]
+          and "only copy" not in out.split("theirs on the remote")[0] and sh(HUB, "ls -d /src/ours /src/theirs")[1].count("No such file") == 2, out)
+    code, out = sync(A, "--mine-wins")
+    check("the next run has nothing to say about them", code == 0 and "ours" not in out and "theirs" not in out, out)
+
+
+@scenario
 def gone_on_both_sides():
     """A project that both sides deleted is forgotten: the next one of that name is a new one."""
     baseline()

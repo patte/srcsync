@@ -327,6 +327,7 @@ only on the remote
   commands                  here                         on the remote
     (do nothing)            copied by a plain srcsync    stays
     srcsync untrack NAME    not copied                   stays
+    srcsync delete NAME     not copied                   deleted for good
 
 """
 
