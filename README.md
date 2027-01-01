@@ -54,7 +54,8 @@ git clone https://github.com/patte/srcsync ~/src/srcsync
 `install.sh` installs what is missing (Unison from Homebrew or apt), links `~/.local/bin/srcsync` to
 the command and writes `~/.config/srcsync/config`. It changes nothing that is already in place.
 `--root DIR` syncs another folder than `~/src`, `--copy` copies the command instead of linking it,
-`--git-settings` also sets the [git settings](#git-and-its-index) below.
+`--git-settings` also sets the [git settings](#git-and-its-index) below. A line such as
+`ssh_options = -i ~/.ssh/srcsync` in the config gives ssh more arguments.
 
 Ignore files for `srcsync` lie in the projects. So that git doesn't list them as new in every repo:
 
@@ -106,7 +107,8 @@ A plain `srcsync` takes these, also combined (`-vn`):
 What you confirm is what happens: a file that changes while the question is open is left alone.
 
 Exit codes: `0` all in sync; `1` something was left alone and is named, such as a conflict or a deleted
-project, or you said no; `2` single files failed, the rest is synced; `3` or more, the run didn't finish.
+project, or you said no; `2` single files failed, the rest is synced; `3` or more, the run didn't finish. With
+`-n` it is `0` once the plan was shown, whatever is in it.
 
 ## What is synced
 
