@@ -4,7 +4,27 @@ import shlex
 import subprocess
 import time
 
-from rig import HUB, STAGE, STATE, A, B, baseline, check, control_characters, differ, logins, look, must, settle, sh, slow, staged, sync, tree
+from rig import (
+    HUB,
+    STAGE,
+    STATE,
+    A,
+    B,
+    baseline,
+    check,
+    control_characters,
+    differ,
+    logins,
+    look,
+    must,
+    restart_hub,
+    settle,
+    sh,
+    slow,
+    staged,
+    sync,
+    tree,
+)
 from scenarios import scenario
 from scenarios.rules import hub_files, keep_repo
 
@@ -202,6 +222,25 @@ def rewrite_unison_cannot_see():
     must(B, "touch ~/src/proj1/file2.txt")
     code, out = sync(B)
     check("after a touch it is an ordinary conflict with a way out", code == 1 and re.search(r"left alone:\n\s+proj1/file2\.txt\n", out), out)
+
+
+@scenario
+def hostnames_change():
+    """The hub's container gets a new hostname at every start, a Mac one with every network. Both keep their memory."""
+    baseline()
+    must(A, "cd ~/src/proj1 && rm file1.txt && echo more >> file2.txt && srcsync")
+    names = restart_hub()
+    check("setup: the restarted hub has another hostname", names[0] != names[1], names)
+    code, out = sync(B)
+    check("hub restarted: a's deletion arrives on b and the file stays gone", code == 0 and "1 deletion here" in out
+          and sh(HUB, "test -e /src/proj1/file1.txt")[0] != 0 and not differ("proj1"), out)
+    must(A, "cd ~/src/proj1 && rm file3.txt && echo more >> file2.txt && srcsync")
+    subprocess.run(["docker", "exec", "-u", "0", B, "python3", "-c", "import socket; socket.sethostname('elsewhere')"], check=True)
+    code, out = sync(B)
+    name = must(B, "hostname").strip()
+    subprocess.run(["docker", "exec", "-u", "0", B, "python3", "-c", "import socket; socket.sethostname('b')"], check=True)
+    check("b has another hostname: the same", name == "elsewhere" and code == 0 and "1 deletion here" in out and not differ("proj1"), name + out)
+    settle()
 
 
 @scenario

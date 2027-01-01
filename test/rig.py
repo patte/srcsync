@@ -86,6 +86,14 @@ def slow(container, mbit):
     must(container, "tc qdisc del dev eth0 root 2>/dev/null; " + rule, user="0")
 
 
+def restart_hub():
+    """A new container with the same data and another hostname. -> the two hostnames"""
+    before = must(HUB, "cat /etc/hostname")
+    subprocess.run([os.path.join(TEST, "run.sh"), "hub"], check=True)
+    must(A, "for i in $(seq 50); do ssh-keyscan -p 2222 hub 2>/dev/null | grep -q . && exit; sleep 0.1; done; exit 1")
+    return before, must(HUB, "cat /etc/hostname")
+
+
 def control_characters(text):
     return sorted({repr(c) for c in text if (ord(c) < 32 and c != "\n") or ord(c) == 127})
 

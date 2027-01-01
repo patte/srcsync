@@ -11,7 +11,7 @@ from scenarios import scenario
 @scenario
 def login_and_confinement():
     """Only known keys get in, nothing runs as root, and a session can't change the keys."""
-    r = subprocess.run(["docker", "build", "-q", "-t", "srcsync-test-hub:latest", "-f", TOP + "/hub/Containerfile", TOP + "/hub"],
+    r = subprocess.run(["docker", "build", "-q", "-t", "srcsync-test-hub:latest-base", "-f", TOP + "/hub/Containerfile", TOP + "/hub"],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
     check("the image builds", r.returncode == 0, r.stdout.decode())
     user = subprocess.run(["docker", "inspect", "-f", "{{.Config.User}}", HUB], stdout=subprocess.PIPE, check=False).stdout.decode().strip()

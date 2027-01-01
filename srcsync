@@ -40,6 +40,7 @@ import sys
 import tempfile
 import termios
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 # Never synced, whatever git says: these belong to one machine. `never` in the config replaces the list.
@@ -139,6 +140,17 @@ def load_known():
 def save_known(known):
     with open(os.path.join(STATE, "known.json"), "w") as f:
         json.dump(sorted(known), f, indent=0)
+
+
+def machine_id(fresh=False):
+    """The name under which both sides file Unison's memory of this machine. Not the hostname: a Mac's changes with
+    the network. A new name starts over."""
+    path = os.path.join(STATE, "machine-id")
+    if fresh or not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(uuid.uuid4().hex)
+    with open(path) as f:
+        return f.read()
 
 
 # --- the remote ------------------------------------------------------------------------------------
@@ -453,6 +465,8 @@ def write_profile(name, config, remote, paths, ignored, extra=()):
         "root = " + config.root,
         "root = " + config.remote_root,
         "sshargs = " + remote.sshargs,
+        # Unison files its memory under both hostnames, and the remote may be a container that gets a new one at every start.
+        "servercmd = UNISONLOCALHOSTNAME=srcsync-remote unison",
         "auto = true",
         "times = true",  # git trusts its index only while file times match
         "log = true",
@@ -540,10 +554,10 @@ class Result:
             self.problems.append(line.strip())
 
 
-def run_unison(profile, arguments=(), quiet=False, interactive=False, dry=False, forced=False):
+def run_unison(profile, quiet=False, interactive=False, dry=False, forced=False):
     """Runs Unison on a terminal of its own, shows its progress line and collects the rest."""
-    env = dict(os.environ, UNISON=os.path.join(STATE, "unison"))
-    command = ["unison", profile, "-ui", "text", *arguments]
+    env = dict(os.environ, UNISON=os.path.join(STATE, "unison"), UNISONLOCALHOSTNAME=machine_id())
+    command = ["unison", profile, "-ui", "text"]
     result = Result(dry, forced)
     if interactive:
         result.code = subprocess.call(command, env=env)
@@ -762,9 +776,9 @@ def sync(interactive=False, quiet=False, fresh=False, dry=False, mine_wins=False
     seen = load_rules()
     rules = set(ignored.values())
     fresh_rules = sorted(rules - seen) if seen is not None else []
-    # Without its archive on this side Unison refuses to go on; a machine that starts over has none.
-    first = fresh or not glob.glob(os.path.join(STATE, "unison", "ar*"))
-    arguments = ["-ignorearchives"] if first else []
+    if fresh:
+        machine_id(fresh=True)
+    first = not glob.glob(os.path.join(STATE, "unison", "ar*")) or fresh
 
     # At a terminal the plan comes first and is confirmed. A script gets what it asked for.
     ask = not (dry or yes or interactive) and sys.stdin.isatty() and sys.stdout.isatty()
@@ -772,7 +786,7 @@ def sync(interactive=False, quiet=False, fresh=False, dry=False, mine_wins=False
         blocked = [f"{what} = {root}" for root in (config.root, config.remote_root)
                    for what in ("nocreation", "noupdate", "nodeletion")]
         write_profile("srcsync-plan", config, remote, paths, ignored, extra + blocked)
-        plan = run_unison("srcsync-plan", arguments, quiet=quiet, dry=True, forced=mine_wins)
+        plan = run_unison("srcsync-plan", quiet=quiet, dry=True, forced=mine_wins)
         if plan.code >= 2:
             return gave_up(plan)
         settled = {p: v for p in plan.conflicts if p in indexes for v in [judge_index(config.root, remote, p)] if v}
@@ -793,7 +807,7 @@ def sync(interactive=False, quiet=False, fresh=False, dry=False, mine_wins=False
             return 1
 
     write_profile("srcsync", config, remote, paths, ignored, extra)
-    result = run_unison("srcsync", arguments, interactive=interactive, quiet=quiet, forced=mine_wins)
+    result = run_unison("srcsync", interactive=interactive, quiet=quiet, forced=mine_wins)
     if result.code in (0, 1):
         with open(os.path.join(STATE, "rules.json"), "w") as f:
             json.dump(sorted(rules | (seen or set())), f, indent=0)
