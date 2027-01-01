@@ -5,8 +5,9 @@ sync their projects with the one folder it can see. Everything in it runs as one
 the owner of that folder.
 
 What a machine with a key can do: read and change everything in the synced folder, and read the hub's
-host key, so it could pose as the hub to the other machines. Nothing else on the host: no other
-folder is mounted, and the keys are read-only.
+host key, so it could pose as the hub to the other machines. What it changes reaches the others, git
+hooks included, so it can run code there. Nothing else on the host: no other folder is mounted, and
+the keys are read-only.
 
 Made for Podman's quadlets; tested as a rootful quadlet with Podman 5.2 and SELinux enforcing.
 

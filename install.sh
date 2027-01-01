@@ -22,6 +22,8 @@ while [ $# -gt 0 ]; do
 done
 
 here=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$ROOT"
+ROOT=$(CDPATH='' cd -- "$ROOT" && pwd)
 did() { printf '  %-9s %s\n' "$1" "$2"; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
@@ -75,7 +77,7 @@ esac
 
 echo "settings"
 config="$HOME/.config/srcsync"
-mkdir -p "$config" "$ROOT"
+mkdir -p "$config"
 if [ -e "$config/config" ]; then
   did kept "$config/config ($(grep '^remote' "$config/config" || echo 'no remote line'))"
 elif [ -z "$REMOTE" ]; then

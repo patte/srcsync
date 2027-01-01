@@ -2,27 +2,33 @@
 """srcsync: sync this machine's projects in ~/src with the remote, through Unison.
 
   srcsync                     show what will be synced, ask, then sync
-  srcsync -y, --yes           sync without asking (also what happens when no one is at a terminal)
-  srcsync -n                  show what would be synced, change nothing
-  srcsync -v                  with any of these: also list every file
-  srcsync -i                  asks about every conflict: mine, theirs, skip, or show the difference
-  srcsync --mine-wins         for a first sync against a copy: where the two differ this machine's
+      -n, --dry               only show it, change nothing
+      -y, --yes               don't ask (also what happens when no one is at a terminal)
+      -v, --verbose           also list every file
+      -q, --quiet             no progress line
+      -i, --interactive       ask about every conflict: mine, theirs, skip, or show the difference
+      --mine-wins             for a first sync against a copy: where the two differ this machine's
                               version wins, and what only the remote has inside a project is removed there
+      --fresh                 without Unison's memory of the last sync (after a machine was rolled
+                              back): everything is compared anew
   srcsync ls                  the projects on the remote and here
-  srcsync add PROJECT...      start syncing a project here (fetches it if it is only on the remote)
+  srcsync add PROJECT...      start syncing a project here; one that is missing on a side is copied there
   srcsync rm PROJECT...       stop syncing a project here; both copies stay
-  srcsync delete PROJECT...   delete the remote's copy of a project that was deleted here; asks first
+  srcsync delete PROJECT...   delete the remote's copy of a project that was deleted here; asks first (-y: doesn't)
   srcsync keep PROJECT mine|theirs
                               after a conflict: one side wins for what both changed in PROJECT
   srcsync why PATH...         is this path synced or ignored, and which rule says so
   srcsync ignores             everything that is ignored here, with the rule that says so
-  srcsync --fresh             sync without Unison's memory of the last sync (after a machine was
-                              rebuilt or rolled back): everything is compared anew
+  srcsync defaults            the built-in lists of what is never and what is always synced
+
+Exit code: 0 all in sync, 1 something was left alone and is named, 2 single files failed, 3 or more
+nothing was synced.
 
 Config in ~/.config/srcsync: `config` (root, remote; never and always, see `srcsync defaults`) and
-`projects` (one per line, or * for everything, then !name for all but that one).
+`projects` (one per line; * for all of them, and !NAME for all but that one).
 What is synced, and why the rest of this exists: README.md.
 """
+import argparse
 import atexit
 import fcntl
 import functools
@@ -59,9 +65,9 @@ STATE = os.environ.get("SRCSYNC_STATE") or os.path.expanduser("~/.local/state/sr
 
 def defaults():
     """The two lists as they go, commented out, into a new config."""
-    return ("# never synced, whatever git says (names, at any depth):\n#never = {}\n"
-            "# synced although git ignores it (name/ is a folder, name a file, a/b the end of a path):\n#always = {}\n"
-            ).format(" ".join(NEVER), " ".join(ALWAYS))
+    say("# never synced, whatever git says (names, at any depth):\n#never = " + " ".join(NEVER))
+    say("# synced although git ignores it (name/ is a folder, name a file, a/b the end of a path):\n#always = " + " ".join(ALWAYS))
+    return 0
 
 
 def die(message, code=3):
@@ -88,7 +94,10 @@ class Config:
                         values[key.strip()] = value.strip()
         except FileNotFoundError:
             die(f"no {path}. It needs two lines:\n  root = ~/src\n  remote = USER@HOST:PORT:/PATH")
-        self.root = os.path.realpath(os.path.expanduser(values.get("root", "~/src")))
+        root = os.path.expanduser(values.get("root", "~/src"))
+        if not os.path.isabs(root):
+            die(f"root in {path} must start with / or ~")
+        self.root = os.path.realpath(root)
         m = re.match(r"^(?:([^@]+)@)?([^:]+)(?::(\d+))?:(/.*)$", values.get("remote", ""))
         if not m:
             die(f"remote in {path} must look like USER@HOST:PORT:/PATH")
@@ -134,9 +143,12 @@ def write_file(path, text):
     """Whole or not at all: a run can be cut short at any time."""
     path = os.path.realpath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".new", "w", encoding="utf-8", errors="surrogateescape") as f:
-        f.write(text)
-    os.replace(path + ".new", path)
+    try:
+        with open(path + ".new", "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(text)
+        os.replace(path + ".new", path)
+    except OSError as error:
+        die(f"can't write {path}: {error.strerror}")
 
 
 class Projects:
@@ -185,40 +197,27 @@ class Projects:
         self.__init__(self.config)
 
 
-def load_known():
+def load_set(name):
+    """A set this machine remembers between runs; None before the first."""
     try:
-        return set(json.load(open(os.path.join(STATE, "known.json"))))
-    except (FileNotFoundError, ValueError):
-        return set()
-
-
-def save_known(known):
-    with open(os.path.join(STATE, "known.json"), "w") as f:
-        json.dump(sorted(known), f, indent=0)
-
-
-def machine_id(fresh=False):
-    """The name under which both sides file Unison's memory of this machine. Not the hostname: a Mac's changes with
-    the network. A new name starts over."""
-    path = os.path.join(STATE, "machine-id")
-    if fresh or not os.path.exists(path):
-        with open(path, "w") as f:
-            f.write(uuid.uuid4().hex)
-    with open(path) as f:
-        return f.read()
-
-
-def load_rules():
-    try:
-        with open(os.path.join(STATE, "rules.json")) as f:
+        with open(os.path.join(STATE, name + ".json")) as f:
             return set(json.load(f))
     except (FileNotFoundError, ValueError):
         return None
 
 
-def save_rules(rules):
-    with open(os.path.join(STATE, "rules.json"), "w") as f:
-        json.dump(sorted(rules), f, indent=0)
+def save_set(name, values):
+    write_file(os.path.join(STATE, name + ".json"), json.dumps(sorted(values), indent=0))
+
+
+def machine_id(new=None):
+    """The name under which both sides file Unison's memory of this machine. Not the hostname: a Mac's changes with
+    the network. Under a new name everything starts over."""
+    path = os.path.join(STATE, "machine-id")
+    if new or not os.path.exists(path):
+        write_file(path, new or uuid.uuid4().hex)
+    with open(path) as f:
+        return f.read()
 
 
 # --- the remote ------------------------------------------------------------------------------------
@@ -568,7 +567,8 @@ def save_indexes(root, indexes, skip=()):
             s = os.stat(src)
             d = os.stat(dst) if os.path.exists(dst) else None
             if d is None or (s.st_size, s.st_mtime_ns) != (d.st_size, d.st_mtime_ns):
-                shutil.copy2(src, dst)
+                shutil.copy2(src, dst + ".new")
+                os.replace(dst + ".new", dst)
         except OSError:
             pass
 
@@ -696,13 +696,13 @@ class Unison:
     settle(path) -> '>', '<' or '/': mine, the remote's or neither, for what both sides changed; 'd' shows the difference.
     review(plan) -> go ahead? Called once, when the plan is complete and nothing has been done yet."""
 
-    def __init__(self, settle, review, may_be_empty, progress):
-        self.settle, self.review, self.may_be_empty, self.progress = settle, review, may_be_empty, progress
+    def __init__(self, name, settle, review, may_be_empty, progress):
+        self.name, self.settle, self.review, self.may_be_empty, self.progress = name, settle, review, may_be_empty, progress
         self.plan, self.reviewed, self.showing_difference = Plan(), False, False
         self.width = shutil.get_terminal_size().columns - 1
 
     def run(self):
-        env = dict(os.environ, UNISON=os.path.join(STATE, "unison"), UNISONLOCALHOSTNAME=machine_id(), TERM="dumb")
+        env = dict(os.environ, UNISON=os.path.join(STATE, "unison"), UNISONLOCALHOSTNAME=self.name, TERM="dumb")
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 500, 0, 0))  # wide: paths in full
         process = subprocess.Popen(["unison", "srcsync", "-ui", "text"], env=env, stdin=slave, stdout=slave, stderr=slave,
@@ -782,7 +782,7 @@ def gave_up(plan):
     say("Log: " + os.path.join(STATE, "unison.log"))
     if any("archive" in line.lower() for line in plan.last):
         say("If this machine was rolled back: `srcsync --fresh` compares everything anew.")
-    return max(plan.code, 2)
+    return max(plan.code, 3)
 
 
 # --- what a run says ------------------------------------------------------------------------------
@@ -960,9 +960,8 @@ def sync(options, only=None):
     if not os.path.isdir(config.root):
         die(f"{config.root} doesn't exist")
     lock()
-    if options.fresh:
-        machine_id(fresh=True)
-    known, seen = load_known(), load_rules()
+    name = uuid.uuid4().hex if options.fresh else machine_id()
+    known, seen = load_set("known") or set(), load_set("rules")
     part = only and projects.covering(only) != only
     remote = Remote(config)
     started = time.time()
@@ -996,7 +995,7 @@ def sync(options, only=None):
         unattended = options.yes or not (sys.stdin.isatty() and sys.stdout.isatty())
         return unattended or not (plan.to_remote or plan.from_remote) or ask("go ahead? [y/N] ") in ("y", "yes")
 
-    plan = Unison(settle, review, picked.one_sided, sys.stdout.isatty() and not options.quiet).run()
+    plan = Unison(name, settle, review, picked.one_sided, sys.stdout.isatty() and not options.quiet).run()
     if not plan.finished and not plan.declined:
         return gave_up(plan)
     changes = plan.to_remote or plan.from_remote
@@ -1008,8 +1007,9 @@ def sync(options, only=None):
         return 1
     arrived = repos_in(config.root, plan.from_remote)
     save_indexes(config.root, indexes_in(config.root, picked.found.repos + arrived), skip=plan.conflicts + plan.failures)
-    save_known((known | set(() if part else picked.paths)) - picked.gone)
-    save_rules(set(picked.found.ignored.values()) | (seen or set()))
+    save_set("known", (known | set(() if part else picked.paths)) - picked.gone)
+    save_set("rules", set(picked.found.ignored.values()) | (seen or set()))
+    machine_id(new=name)
     for problem in plan.problems:
         say(problem)
     took = f"{time.time() - started:.0f} s"
@@ -1034,7 +1034,7 @@ def add(names):
     config = Config()
     projects, names = Projects(config), [config.project(n) for n in names]
     lock()
-    on_remote, known, code = Remote(config).existing(names), load_known(), 0
+    on_remote, known, code = Remote(config).existing(names), load_set("known") or set(), 0
     stay, _ = read_ignore_file(config.root, "")
     for name in names:
         parts = name.split("/")
@@ -1053,7 +1053,7 @@ def add(names):
                 projects.change(remove=name, append=name)
             known.discard(name)  # the next run treats it as new: a side without it gets a copy
             say(f"{name}: added, `srcsync` brings it over")
-    save_known(known)
+    save_set("known", known)
     return code
 
 
@@ -1082,7 +1082,7 @@ def delete(names, yes):
     config = Config()
     projects, names = Projects(config), [config.project(n) for n in names]
     lock()
-    remote, known, code = Remote(config), load_known(), 0
+    remote, known, code = Remote(config), load_set("known") or set(), 0
     on_remote = remote.existing(names)
     for name in names:
         if config.has(name):
@@ -1104,7 +1104,7 @@ def delete(names, yes):
         if name in projects.names:
             projects.change(remove=name)
         known.discard(name)
-        save_known(known)
+        save_set("known", known)
     return code
 
 
@@ -1127,11 +1127,11 @@ def ignores():
     return 0
 
 
-def why(arguments):
+def why(names):
     """Answers from the same scan a run uses, so the two can't disagree."""
     config = Config()
     projects = Projects(config)
-    for argument in arguments:
+    for argument in names:
         full = os.path.abspath(argument)
         full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
         rel = os.path.relpath(full, config.root)
@@ -1168,31 +1168,36 @@ def why(arguments):
     return 0
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        die(f"{message}\n{self.format_usage().strip()}\n`srcsync --help` explains everything")
+
+
 def main(argv):
-    flags = {"-i": "interactive", "-q": "quiet", "-n": "dry", "-v": "verbose", "-y": "yes", "--yes": "yes", "--fresh": "fresh",
-             "--mine-wins": "mine_wins"}
-    if set(argv) <= set(flags):
-        return sync(Options(**{flags[a]: True for a in argv}))
-    command, rest = argv[0], argv[1:]
-    if command == "ls":
-        return ls()
-    if command == "add" and rest:
-        return add(rest)
-    if command == "rm" and rest:
-        return rm(rest)
-    if command == "delete" and set(rest) - {"-y"}:
-        return delete([r for r in rest if r != "-y"], yes="-y" in rest)
-    if command == "keep" and len(rest) == 2 and rest[1] in ("mine", "theirs"):
-        return keep(*rest)
-    if command == "ignores":
-        return ignores()
-    if command == "why" and rest:
-        return why(rest)
-    if command == "defaults":
-        sys.stdout.write(defaults())
+    if argv[:1] in (["-h"], ["--help"], ["help"]):
+        print(__doc__.strip())
         return 0
-    print(__doc__.strip())
-    return 0 if command in ("-h", "--help", "help") else 2
+    parser = Parser(prog="srcsync", add_help=False, allow_abbrev=False)
+    if not argv or argv[0].startswith("-"):
+        for flags in (("-n", "--dry"), ("-y", "--yes"), ("-v", "--verbose"), ("-q", "--quiet"), ("-i", "--interactive"), ("--mine-wins",), ("--fresh",)):
+            parser.add_argument(*flags, action="store_true")
+        return sync(Options(**vars(parser.parse_args(argv))))
+
+    commands = parser.add_subparsers(metavar="COMMAND", required=True)
+    for run in (ls, ignores, defaults):
+        commands.add_parser(run.__name__).set_defaults(run=run)
+    for run, what in ((add, "PROJECT"), (rm, "PROJECT"), (delete, "PROJECT"), (why, "PATH")):
+        command = commands.add_parser(run.__name__)
+        command.add_argument("names", nargs="+", metavar=what)
+        command.set_defaults(run=run)
+        if run is delete:
+            command.add_argument("-y", "--yes", action="store_true")
+    command = commands.add_parser("keep")
+    command.add_argument("name", metavar="PROJECT")
+    command.add_argument("side", choices=("mine", "theirs"), metavar="mine|theirs")
+    command.set_defaults(run=keep)
+    arguments = vars(parser.parse_args(argv))
+    return arguments.pop("run")(**arguments)
 
 
 def leave(number, frame):

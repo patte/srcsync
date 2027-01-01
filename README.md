@@ -55,25 +55,43 @@ Then pick what this machine syncs:
 srcsync ls                               # what the remote has
 srcsync add proj1 group/proj2            # this machine's projects ...
 echo '*' > ~/.config/srcsync/projects    # ... or everything
+srcsync rm proj3                         # ... but this one
 srcsync
 ```
+
+The list is `~/.config/srcsync/projects`: a project per line, `*` for all of them, and `!NAME` for all
+but that one.
 
 ## Commands
 
 | | |
 |---|---|
 | `srcsync` | Show what will be synced, one project per line, ask, then sync. |
-| `srcsync -y`, `--yes` | Sync without asking. Also what happens when nobody is at a terminal. |
-| `srcsync -n` | Dry run: show it, change nothing. |
-| `srcsync -v` | With any of these: also list every file. |
 | `srcsync ls` | The projects on the remote and here. |
-| `srcsync add PROJECT`, `rm PROJECT` | Start or stop syncing a project here. `rm` deletes nothing. |
+| `srcsync add PROJECT` | Start syncing a project here. Where it is missing, the next run copies it. |
+| `srcsync rm PROJECT` | Stop syncing a project here. Deletes nothing. |
+| `srcsync delete PROJECT` | Delete the remote's copy of a project you deleted here. Asks first. |
+| `srcsync keep PROJECT mine\|theirs` | After a conflict: one side wins for what both changed. |
 | `srcsync why PATH` | Is this path synced or ignored, and which rule says so. |
 | `srcsync ignores` | Everything that is ignored here, with its rule. |
-| `srcsync keep PROJECT mine\|theirs` | After a conflict: one side wins for what both changed. |
-| `srcsync --mine-wins` | For a first sync against an existing copy, see [below](#the-first-sync-and-starting-over). |
-| `srcsync --fresh` | Sync without Unison's memory of the last sync. |
-| `srcsync -i` | Ask about every conflict: mine, theirs, skip, or show the difference. |
+| `srcsync defaults` | The built-in lists of what is never and what is always synced. |
+
+A plain `srcsync` takes these, also combined (`-vn`):
+
+| | |
+|---|---|
+| `-n`, `--dry` | Show it, change nothing. |
+| `-y`, `--yes` | Don't ask. Also what happens when nobody is at a terminal. |
+| `-v`, `--verbose` | List every file. |
+| `-q`, `--quiet` | No progress line. |
+| `-i`, `--interactive` | Ask about every conflict: mine, theirs, skip, or show the difference. |
+| `--mine-wins` | For a first sync against an existing copy, see [below](#the-first-sync-and-starting-over). |
+| `--fresh` | Without Unison's memory of the last sync. |
+
+What you confirm is what happens: a file that changes while the question is open is left alone.
+
+Exit codes: `0` all in sync; `1` something was left alone and is named, such as a conflict or a deleted
+project, or you said no; `2` single files failed, the rest is synced; `3` or more, nothing was synced.
 
 ## What is synced
 
@@ -93,24 +111,31 @@ always = local/ .env .env.* *.tfstate* .claude/settings.local.json
 gitignore = no      # don't follow .gitignore at all: only `never` and the ignore files count
 ```
 
-The config is per machine. Rules that should hold on every machine go into a `.srcsyncignore`, which
-can sit in any folder, holds for the tree below it and is synced itself:
+Where a rule belongs depends on what it is about:
+
+| | |
+|---|---|
+| This machine doesn't want a project | `srcsync rm PROJECT`, which writes `projects` |
+| No machine should sync something | a `.srcsyncignore` |
+| It belongs to one machine and git ignores it anyway | nothing to do |
+
+A `.srcsyncignore` can sit in any folder, holds for the tree below it and is synced itself:
 
 ```
-go                  # a name, at any depth below this folder
+scratch             # a name, at any depth below this folder
 /videos/raw         # a path from this folder
 *.iso
 !dist               # sync this although git ignores it
 ```
 
 A rule holds on both sides: a file that only the remote has and a rule names is neither deleted
-there nor copied here.
+there nor copied here. No rule reaches into `.git`: a branch may be called `target`.
 
 To see what the rules do:
 
 ```
-$ srcsync why go proj1/local proj1/docker/data
-ignored  go  (.srcsyncignore: go)
+$ srcsync why scratch proj1/local proj1/docker/data
+ignored  scratch  (.srcsyncignore: scratch)
 synced   proj1/local  (git ignores it, but local/ is always synced)
 ignored  proj1/docker/data  (proj1/.gitignore: docker/data)
 ```
@@ -121,14 +146,25 @@ A run also names every rule it meets for the first time ("newly ignored").
 
 What changed on one side crosses. What changed on both is left alone and listed, and each side keeps
 its own; nothing is overwritten. `srcsync keep PROJECT mine|theirs` then lets one side win for those
-files. If both machines committed in a repo, each keeps its branch, and the other's file changes
+files, and `srcsync -i` asks about each one and can show the difference. If both machines committed in a repo, each keeps its branch, and the other's file changes
 arrive as uncommitted changes.
 
 ## Deletions
 
 - Inside a project they are synced. Unison keeps the working files it deletes or overwrites as
   backups, three versions, on the machine that loses them (`~/.local/state/srcsync/unison/backup`).
-- A whole project that was deleted on one side is left alone on the other, with a note.
+- A whole project that was deleted on one side is left alone on the other. Every run says so, and syncs
+  the rest, until you choose:
+
+  ```
+  deleted here, the remote keeps its copy: proj1
+    srcsync delete NAME   delete it on the remote too
+    srcsync rm NAME       keep it there, stop mentioning it here
+    srcsync add NAME      get it back
+  ```
+
+  `srcsync delete` removes the remote's copy for good. Other machines keep theirs and get the same kind of
+  note.
 - A folder deleted elsewhere takes this machine's ignored files inside it along.
 
 ## The first sync, and starting over
@@ -171,7 +207,9 @@ export GIT_OPTIONAL_LOCKS=0
 - **Unison's fast check** goes by size and time: a file rewritten in place at the same size within a
   second of the version it knows is missed until it changes again.
 - **All machines log in to the hub as one user.** Each can read the whole synced folder and the
-  hub's host key.
+  hub's host key, and by changing `.git/hooks` or `.git/config` in a project it can run code on the others.
+- **Tracked files inside a never-synced folder**, such as a committed `node_modules`, don't travel: git on
+  the other machine shows them as deleted.
 - Names that differ only in case, or only in Unicode form, can't both exist on a Mac; they are
   skipped with a message.
 
