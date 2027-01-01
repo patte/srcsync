@@ -72,3 +72,8 @@ def on_this_mac():
     code, out = mac(f"{srcsync}; {srcsync} why macproj/Target macproj/Docs")
     check("Target/ and a rule in another case: they stay, and `why` says so", sh(HUB, "ls -d /src/macproj/Target /src/macproj/Docs")[1].count("No such file") == 2
           and "ignored  macproj/Target  (Target is never synced)" in out and "ignored  macproj/Docs  (.srcsyncignore: docs)" in out, out)
+
+    must(HUB, "find /src/macproj -mindepth 1 -delete")
+    code, out = mac(f"{srcsync}; {srcsync} track macproj && {srcsync} && ls macproj")
+    check("emptied on the hub, `track` on the Mac: it is copied back there and stays here", code == 0 and "deleted on the remote" in out and "one.txt" in out.split("done in")[-1].split()
+          and must(HUB, "cat /src/macproj/one.txt").startswith("one"), out)

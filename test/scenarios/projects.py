@@ -144,12 +144,70 @@ def deleted_for_good():
     check("b keeps its copy and learns about it", code == 1 and "deleted on the remote, still here: old\n" in out and must(B, "cat ~/src/old/g") == "2\n", out)
     must(B, "chmod -R u+w ~/src/old && rm -r ~/src/old")
     code, out = sync(B)
-    check("deleted there too, but still on b's list: named, with the way out", code == 1 and "old: neither here nor on remote. `srcsync untrack old`" in out, out)
+    check("deleted there too, but still on b's list: named, with the way out", code == 1 and "old: nothing to sync, neither here nor on remote. `srcsync untrack old`" in out, out)
     must(B, "srcsync untrack old")
     check("then b's run exits 0", sync(B)[0] == 0)
     must(B, "mkdir ~/src/old && echo new > ~/src/old/f && srcsync track old && srcsync")
     code, out = sync(A)
     check("a new project of that name arrives on a like any other", code == 0 and must(A, "cat ~/src/old/f") == "new\n", out)
+
+
+@scenario
+def nothing_in_it_that_syncs():
+    """A folder that holds only what never travels is as good as empty, on either side. It is no deleted project, and
+    a project that was deleted down to such a rest is one."""
+    baseline()
+    must(A, "cd ~/src && echo '*.iso' > .srcsyncignore && mkdir finder images && touch finder/.DS_Store images/big.iso")
+    must(HUB, "mkdir /src/finder /src/images /src/seeded && touch /src/seeded/.DS_Store && mkdir /src/seeded/node_modules && chown -R srcsync: /src")
+    must(A, """python3 - <<'END'
+import json, os
+p = os.path.expanduser("~/.local/state/srcsync/known.json")
+json.dump(json.load(open(p)) + ["finder", "images", "seeded"], open(p, "w"))
+END""")
+    outs = [sync(A), sync(A)]
+    check("synced before, now only a .DS_Store or ignored files here and an empty folder there, or the other way round: not a word",
+          all(code == 0 and not re.search("finder|images|seeded|deleted", out) for code, out in outs), outs)
+    must(HUB, "echo 1 > /src/finder/new && chown srcsync: /src/finder/new")
+    code, out = sync(A)
+    check("when another machine puts something in it, it arrives", code == 0 and must(A, "cat ~/src/finder/new") == "1\n" and sh(A, "test -e ~/src/finder/.DS_Store")[0] == 0, out)
+
+    must(A, "cd ~/src && rm -rf proj2/.git proj2/* && mkdir proj2/node_modules && touch proj2/.DS_Store && echo more >> proj1/file1.txt")
+    hub_before = tree(HUB, "proj2")
+    code, out = sync(A)
+    check("deleted in Finder, a .DS_Store stays behind: named as deleted here, the hub keeps it, the rest syncs", code == 1 and "deleted here" in out and "proj2" in out
+          and tree(HUB, "proj2") == hub_before and "more" in must(HUB, "tail -1 /src/proj1/file1.txt"), out)
+    code, out = sh(A, "srcsync delete -y proj2")
+    check("and `srcsync delete` takes it as deleted", code == 0 and sh(HUB, "test -e /src/proj2")[0] != 0, out)
+    must(HUB, "find /src/proj1 -mindepth 1 -delete; touch /src/proj1/.DS_Store; chown srcsync: /src/proj1/.DS_Store")
+    code, out = sync(A)
+    check("the same on the remote", code == 1 and "deleted on the remote" in out and sh(A, "test -e ~/src/proj1/file1.txt")[0] == 0, out)
+    code, out = sh(A, "srcsync track proj1 && srcsync")
+    must(HUB, "rm /src/proj1/.DS_Store")
+    check("`srcsync track` copies it back there", code == 0 and not differ("proj1", containers=(A, HUB)), out + differ("proj1", containers=(A, HUB)))
+
+
+@scenario
+def brought_back():
+    """`srcsync track` copies a project to the side that lost it, never the loss to the side that has it. Whatever the
+    losing side still has of the folder, and with Unison remembering the time when both had it."""
+    baseline()
+    must(A, "cd ~/src && mkdir -p 'we{ird, na*me/sub' && echo 1 > 'we{ird, na*me/sub/f' && echo 2 > 'we{ird, na*me/g' && srcsync")
+    names = ("proj1", "we{ird, na*me")
+
+    def files(container):
+        return [line for line in tree(container, *names).splitlines() if ".DS_Store" not in line]
+    before = files(A)
+    for where, container, root in (("the remote", HUB, "/src"), ("this machine", A, "~/src")):
+        for leftover, then in (("nothing", "rm -r {}"), ("an empty folder", "find {} -mindepth 1 -delete"), ("a .DS_Store", "find {} -mindepth 1 -delete; touch {}/.DS_Store")):
+            for name in names:
+                must(container, f"cd {root} && " + then.replace("{}", shlex.quote(name)), user="srcsync" if container == HUB else None)
+            noted = sync(A)[1]
+            must(A, "srcsync track proj1 'we{ird, na*me'")
+            shown = sync(A, "-n")[1]
+            code, out = sync(A)
+            check(f"{where} has {leftover} left of two projects: noted, and both come back whole", code == 0 and "deleted" in noted and "proj1, we{ird, na*me" in noted
+                  and files(A) == before and files(HUB) == before, noted + out)
+            check("the plan doesn't call that a deletion", "deletion" not in shown and ("to remote" if container == HUB else "from remote") in shown, shown)
 
 
 @scenario

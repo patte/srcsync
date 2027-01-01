@@ -77,9 +77,10 @@ def _tree(container, q):
 
 
 def differ(*paths, containers=(A, B, HUB)):
-    """'' when these paths are the same everywhere, else what differs."""
+    """'' when these paths are the same everywhere and hold files, else what differs. Two empty folders are equal too,
+    but never what a scenario wants to see."""
     first = tree(containers[0], *paths)
-    out = ""
+    out = "".join(f"{p}: no files\n" for p in paths if not re.search("^f ", tree(containers[0], p), re.MULTILINE))
     for c in containers[1:]:
         other = tree(c, *paths)
         if other != first:

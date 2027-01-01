@@ -126,13 +126,13 @@ class Config:
     def here(self):
         return os.listdir(self.root) if os.path.isdir(self.root) else []
 
-    def has(self, path):
-        """Is it here? An emptied folder is a deleted project too."""
+    def contents(self, path):
+        """The names in a project's folder here; for a file [""], for nothing []."""
         full = os.path.join(self.root, path)
         try:
-            return os.path.lexists(full) and (os.path.islink(full) or not os.path.isdir(full) or bool(os.listdir(full)))
+            return os.listdir(full) if os.path.isdir(full) and not os.path.islink(full) else [""] * os.path.lexists(full)
         except PermissionError:
-            return True
+            return [""]
 
     @property
     def target(self):
@@ -262,14 +262,18 @@ class Remote:
         out = self.run(f"mkdir -p {q} && ls -1A {q}")
         return [n for n in out.decode("utf-8", "surrogateescape").split("\n") if n]
 
-    def existing(self, paths):
-        """Which of these paths exist on the remote. An emptied folder is a deleted project too."""
-        if not paths:
-            return set()
-        q = shlex.quote(self.config.remote_path)
-        tests = " ".join(shlex.quote(p) for p in paths)
-        out = self.run(f"cd {q} && for p in {tests}; do {{ [ -L \"$p\" ] || [ -f \"$p\" ] || [ -n \"$(ls -A -- \"$p\" 2>/dev/null)\" ]; }} && printf '%s\\n' \"$p\"; done; true")
-        return set(out.decode("utf-8", "surrogateescape").split("\n")) - {""}
+    def contents(self, paths):
+        """-> {path: the names in this folder on the remote; for a file [""], for nothing []}"""
+        found = {p: [] for p in paths}
+        if paths:
+            tests = " ".join(shlex.quote("./" + p) for p in paths)
+            out = self.run(f"cd {shlex.quote(self.config.remote_path)} && {{ find {tests} -maxdepth 1 -printf '%y %H/%P\\0' 2>/dev/null; true; }}")
+            for kind, path in (entry.split(" ", 1) for entry in out.decode("utf-8", "surrogateescape").split("\0") if entry):
+                project = next(p for p in (path[2:-1], os.path.dirname(path[2:])) if p in found)
+                name = path[len(project) + 3:]
+                if name or kind != "d":
+                    found[project].append(name)
+        return found
 
     def read(self, path):
         return self.run("cat -- " + shlex.quote(os.path.join(self.config.remote_path, path)), check=False)
@@ -523,10 +527,30 @@ def ask_git(config, found, rel, keep):
 
 
 def scan_all(config, projects):
-    found = Scan()
+    """-> {project: its Scan}"""
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for one in pool.map(functools.partial(scan, config), projects):
-            found.add(one)
+        return dict(zip(projects, pool.map(functools.partial(scan, config), projects)))
+
+
+def holds(config, found, project, names):
+    """Does a side with these names in the project's folder have anything of it that syncs? If not, the project was deleted
+    there, whatever is left behind: a Mac's .DS_Store, or what is ignored."""
+    def syncs(name):
+        path = f"{project}/{name}"
+        return not (config.never(name) or path in found.ignored or which(found.rules, path))
+    return any(not name or syncs(name) for name in names)
+
+
+def on_sides(config, remote, projects, scans=None):
+    """-> (the projects that are here, those that are on the remote)"""
+    scans, there = scans or scan_all(config, projects), remote.contents(projects)
+    return tuple({p for p in projects if holds(config, scans[p], p, names(p))} for names in (config.contents, there.get))
+
+
+def merged(scans):
+    found = Scan()
+    for one in scans:
+        found.add(one)
     for folder in found.plain:
         say(f"{folder}: git can't read this worktree or submodule here (its repo is named by a path of another "
             "machine). Synced as a plain folder.")
@@ -627,7 +651,8 @@ def write_profile(config, remote, picked, mine_wins):
     lines += ["ignore = Regex " + rule.regex for rule in sorted(picked.found.rules, key=str)]
     lines += ["path = " + p for p in picked.paths]
     # Unison may remember such a project from before, and would take the side without it for a deletion.
-    lines += [f"forcepartial = Path {unison_path(p)} -> {side}" for p, side in picked.one_sided.items()]
+    # BelowPath: the other side can still have the folder, without anything in it that syncs.
+    lines += [f"forcepartial = BelowPath {unison_path(p)} -> {side}" for p, side in picked.one_sided.items()]
     if mine_wins:
         lines.append("force = " + config.root)
     os.makedirs(os.path.join(STATE, "unison"), exist_ok=True)
@@ -697,9 +722,9 @@ class Plan:
         outgoing = arrow in TO_REMOTE
         (self.to_remote if outgoing else self.from_remote).append(path)
         source, target = (left, right) if outgoing else (right, left)
-        if source == "deleted" or (not source and target not in ("changed", "props")):
+        if source == "deleted" or (not source and target not in ("changed", "chgd lnk", "props", "deleted")):
             self.deletes.add(path)
-        elif "=" in arrow and outgoing and target:
+        elif "=" in arrow and outgoing and target not in ("", "deleted"):
             self.replaces.append(path)
 
 
@@ -926,17 +951,19 @@ def pick(config, remote, projects, only, known, mine_wins):
     # The ignore files above a project hold for it, so they are synced with it.
     above = {os.path.join(*parts[:depth], IGNORE_FILE) for parts in (p.split("/") for p in wanted) for depth in range(len(parts))}
     above -= set(wanted)
-    on_remote = remote.existing(sorted({*wanted, *above, *known}))
-    wanted += sorted(f for f in above if config.has(f) or f in on_remote)
-    picked.gone = {p for p in known if not config.has(p) and p not in on_remote}
+    everything = sorted({*wanted, *above, *known})
+    scans = scan_all(config, everything)
+    here_now, there_now = on_sides(config, remote, everything, scans)
+    wanted += sorted(above & (here_now | there_now))
+    picked.gone = known - here_now - there_now
     only_there = []
     for p in wanted:
-        here, there = config.has(p), p in on_remote
+        here, there = p in here_now, p in there_now
         if here and there:
             picked.paths.append(p)
         elif not here and not there:
             if p == only or p in projects.names:
-                picked.notes.append(f"{p}: neither here nor on remote. `srcsync untrack {p}` takes it off this machine's list.")
+                picked.notes.append(f"{p}: nothing to sync, neither here nor on remote. `srcsync untrack {p}` takes it off this machine's list.")
         elif p in known:
             (picked.deleted_there if here else picked.deleted_here).append(p)
         elif there and mine_wins:
@@ -957,7 +984,7 @@ def pick(config, remote, projects, only, known, mine_wins):
     if only_there:
         # Only what is here is made the same on the remote: a project the remote alone has may be another machine's.
         picked.notes.append("only on remote: --mine-wins leaves it alone, a plain run would copy it here\n  " + "\n  ".join(only_there))
-    picked.found = scan_all(config, picked.paths)
+    picked.found = merged(scans[p] for p in picked.paths)
     for p, reason in picked.found.broken.items():
         picked.paths.remove(p)
         picked.one_sided.pop(p, None)
@@ -1063,7 +1090,8 @@ def track(names):
     config = Config()
     projects, names = Projects(config), [config.project(n) for n in names]
     lock()
-    on_remote, known, code = Remote(config).existing(names), load_set("known") or set(), 0
+    here, there = on_sides(config, Remote(config), names)
+    known, code = load_set("known") or set(), 0
     stay, _ = read_ignore_file(config.root, "")
     for name in names:
         parts = name.split("/")
@@ -1072,7 +1100,7 @@ def track(names):
         if never or rule:
             say(f"{name}: not tracked, {f'{never} is never synced' if never else f'it is ignored on every machine ({rule})'}")
             code = 1
-        elif not config.has(name) and name not in on_remote:
+        elif name not in here | there:
             say(f"{name}: neither here nor on remote")
             code = 1
         else:
@@ -1112,13 +1140,13 @@ def delete(names, yes):
     projects, names = Projects(config), [config.project(n) for n in names]
     lock()
     remote, known, code = Remote(config), load_set("known") or set(), 0
-    on_remote = remote.existing(names)
+    here, there = on_sides(config, remote, names)
     for name in names:
-        if config.has(name):
+        if name in here:
             say(f"{name}: still here. Delete the folder here first, then the remote's copy with `srcsync delete {name}`.")
             code = 1
             continue
-        if name in on_remote:
+        if name in there:
             say(f"{name} on the remote: {remote.describe(name)}" + ("" if name in known else ". It was never synced here."))
             if not yes and not (sys.stdin.isatty() and sys.stdout.isatty()):
                 die("nothing deleted. Without a terminal to ask at this needs -y")
@@ -1151,7 +1179,7 @@ def ls():
 
 def ignores():
     config = Config()
-    for p, rule in sorted(scan_all(config, Projects(config).among(config.here())).ignored.items()):
+    for p, rule in sorted(merged(scan_all(config, Projects(config).among(config.here())).values()).ignored.items()):
         say(f"{p}\t{rule}")
     return 0
 
