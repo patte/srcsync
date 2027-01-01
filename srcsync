@@ -129,7 +129,10 @@ class Config:
     def has(self, path):
         """Is it here? An emptied folder is a deleted project too."""
         full = os.path.join(self.root, path)
-        return os.path.lexists(full) and not (os.path.isdir(full) and not os.path.islink(full) and not os.listdir(full))
+        try:
+            return os.path.lexists(full) and (os.path.islink(full) or not os.path.isdir(full) or bool(os.listdir(full)))
+        except PermissionError:
+            return True
 
     @property
     def target(self):
@@ -273,11 +276,11 @@ class Remote:
 
     def times(self, paths):
         """-> {path: its modification time on the remote}"""
-        script = f"cd {shlex.quote(self.config.remote_path)} && xargs -0r stat -c '%Y %n' --"
+        script = f"cd {shlex.quote(self.config.remote_path)} && xargs -0r stat --printf '%Y %n\\0' --"
         r = subprocess.run(self._ssh("-o", "BatchMode=yes") + [script], input="\0".join(paths).encode("utf-8", "surrogateescape"),
                            stdout=subprocess.PIPE, check=False)
-        lines = (line.split(" ", 1) for line in r.stdout.decode("utf-8", "surrogateescape").splitlines())
-        return {path: int(when) for when, path in lines}
+        found = (entry.split(" ", 1) for entry in r.stdout.decode("utf-8", "surrogateescape").split("\0") if entry)
+        return {path: int(when) for when, path in found}
 
     def describe(self, path):
         q = shlex.quote("./" + path)
@@ -631,8 +634,9 @@ def write_profile(config, remote, picked, mine_wins):
         f.write("\n".join(lines) + "\n")
 
 
-ITEM = re.compile(r"^(.{8}) (---->|====>|<----|<====|<-\?->|<=\?=>|<-M->|<=M=>) (.{10})\s+(.*?)\s*$")
-DONE = re.compile(r"Synchronization (complete|incomplete) at .*\((\d+) items? transferred, (\d+) skipped, (\d+) failed\)")
+TO_REMOTE, TO_HERE = ("---->", "====>", "--?->", "==?=>"), ("<----", "<====", "<-?--", "<=?==")  # with ?: all but what can't be read
+ITEM = re.compile(r"^(.{8}) ([-=]{2}[-=?][-=]>|<[-=][-=?][-=]{2}|<[-=][?M][-=]>) (.{10})\s+(.*?)\s*$")
+DONE = re.compile(r"Synchronization (?:complete|incomplete) at .*\((\d+) items? transferred,.* \d+ skipped, \d+ failed\)")
 PROGRESS = re.compile(r"\d+%\s.*?ETA")
 QUESTION = re.compile(r"\[(<\w+>)?\] +$")
 
@@ -653,6 +657,7 @@ class Plan:
     finished: bool = False
     declined: bool = False
     last: list = field(default_factory=list)
+    in_reason: bool = False  # a skipped file's reason can go on over several lines
     code: int = 0
 
     def read(self, line):
@@ -662,11 +667,16 @@ class Plan:
         if m := ITEM.match(line):
             self.item(*(part.strip() for part in m.groups()))
         elif m := DONE.search(line):
-            self.transferred, self.finished = int(m.group(2)), True
+            self.transferred, self.finished = int(m.group(1)), True
         elif line.startswith("Nothing to do"):
             self.finished = True
         elif m := re.match(r"^  '(.*)'$", line):
             self.emptied.append(m.group(1))
+        elif self.in_reason:
+            self.problems[-1] += " " + line.strip()
+            self.in_reason = not line.endswith(")")
+        elif m := re.match(r"^  partially transferred: (.*)$", line):
+            self.problems.append(f"{m.group(1)}: not all of it can be read, the rest was transferred. The next run names the files.")
         elif m := re.match(r"^\s*(failed|skipped): (.*)$", line):
             if m.group(1) == "failed":
                 self.failures.append(m.group(2))
@@ -675,14 +685,15 @@ class Plan:
             else:
                 self.skips.append(m.group(2))
             self.problems.append(line.strip())
-        elif line.startswith(("Fatal error", "Error", "Failed")):
+            self.in_reason = " (" in line and not line.endswith(")")
+        elif line.startswith(("Fatal error", "Failed")):
             self.problems.append(line.strip())
 
     def item(self, left, arrow, right, path):
-        if arrow not in ("---->", "====>", "<----", "<===="):
+        if arrow not in TO_REMOTE + TO_HERE:
             self.conflicts.append(path)
             return
-        outgoing = ">" in arrow
+        outgoing = arrow in TO_REMOTE
         (self.to_remote if outgoing else self.from_remote).append(path)
         source, target = (left, right) if outgoing else (right, left)
         if source == "deleted" or (not source and target not in ("changed", "props")):
@@ -977,9 +988,10 @@ def sync(options, only=None):
     name = uuid.uuid4().hex if options.fresh else machine_id()
     known, seen = load_set("known") or set(), load_set("rules")
     part = only and projects.covering(only) != only
+    synced_before = known | {only} if part and projects.covering(only) in known else known
     remote = Remote(config)
     started = time.time()
-    picked = pick(config, remote, projects, only, known | {only} if part and projects.covering(only) in known else known, options.mine_wins)
+    picked = pick(config, remote, projects, only, synced_before, options.mine_wins)
     if not picked.paths:
         for note in picked.notes:
             say("  " + note)
@@ -1021,7 +1033,9 @@ def sync(options, only=None):
         return 1
     arrived = repos_in(config.root, plan.from_remote)
     save_indexes(config.root, indexes_in(config.root, picked.found.repos + arrived), skip=plan.conflicts + plan.failures)
-    save_set("known", (known | set(() if part else picked.paths)) - picked.gone)
+    # A new project that failed to copy isn't on the other side yet: later that must not look like a deletion.
+    stuck = {p for p in picked.one_sided if any(f == p or f.startswith(p + " (") for f in plan.failures + plan.skips)}
+    save_set("known", (known | set(() if part else picked.paths)) - picked.gone - stuck)
     save_set("rules", set(picked.found.ignored.values()) | (seen or set()))
     machine_id(new=name)
     for problem in plan.problems:

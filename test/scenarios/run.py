@@ -332,6 +332,25 @@ def hostnames_change():
 
 
 @scenario
+def unreadable_files():
+    """What can't be read stays behind, with its reason. The rest syncs, and nothing of it looks deleted later."""
+    baseline()
+    must(A, "cd ~/src && mkdir newone locked && echo 1 > newone/f && echo 2 > newone/secret && echo 3 > locked/x && echo 4 > proj1/secret && echo 5 >> proj1/file1.txt "
+            "&& chmod 000 newone/secret locked proj1/secret")
+    code, out = sync(A)
+    check("a new project with an unreadable file is in the plan and arrives without it", re.search(r"^to remote\n  newone +1\n  proj1 +1$", out, re.MULTILINE)
+          and must(HUB, "cd /src/newone && find . -type f") == "./f\n" and "newone: not all of it can be read" in out, out)
+    check("the others are named with the reason, exit 1", code == 1 and "gave up" not in out and out.count("Permission denied") == 2
+          and re.search(r"^skipped: proj1/secret \(.*Permission denied\)$", out, re.MULTILINE) and "done in" in out and " 2 skipped, 0 failed" in out, out)
+    check("the rest of proj1 synced", "5" in must(HUB, "tail -1 /src/proj1/file1.txt"))
+    code, out = sync(A)
+    check("the next run names the file in the new project too", code == 1 and "skipped: newone/secret (" in out and "deleted" not in out, out)
+    must(A, "cd ~/src && chmod 700 locked && chmod 600 newone/secret proj1/secret")
+    code, out = sync(A)
+    check("readable again: everything arrives", code == 0 and not differ("newone", "locked", "proj1", containers=(A, HUB)), out)
+
+
+@scenario
 def state_lost_or_rolled_back():
     """A machine that was rebuilt, and one whose state is older than the hub's."""
     keep_repo()
