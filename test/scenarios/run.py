@@ -491,6 +491,20 @@ def state_lost_or_rolled_back():
 
 
 @scenario
+def nothing_of_it_arrived():
+    """A new project counts as synced once something of it arrived, whatever Unison calls what went wrong."""
+    baseline()
+    must(HUB, "mkdir /src/newone && chown srcsync: /src/newone")
+    must(A, "mkdir ~/src/newone && echo mine > ~/src/newone/f && chmod 000 ~/src/newone/f")
+    for run in ("its only file can't be read, and the hub has an empty folder of that name", "the next run"):
+        code, out = sync(A)
+        check(f"{run}: named with the reason, not taken for deleted", code == 1 and "newone/f (" in out and "Permission denied" in out and "deleted" not in out, out)
+    must(A, "chmod 600 ~/src/newone/f")
+    code, out = sync(A)
+    check("readable again: it arrives", code == 0 and not differ("newone", containers=(A, HUB)), out)
+
+
+@scenario
 def emptied_here():
     """An emptied project folder is treated like a deleted one."""
     keep_repo()

@@ -1136,9 +1136,9 @@ def sync(options, only=None):
         return 1
     arrived = repos_in(config.root, plan.from_remote)
     save_indexes(config.root, indexes_in(config.root, picked.found.repos + arrived), skip=plan.conflicts + plan.failures)
-    # A new project that failed to copy isn't on the other side yet: later that must not look like a deletion.
-    stuck = {p for p in picked.one_sided if any(f == p or f.startswith(p + " (") for f in plan.failures + plan.skips)}
-    save_set("known", (known | set(() if part else picked.paths)) - picked.gone - stuck)
+    # A new project of which nothing arrived isn't on the other side yet: later that must not look like a deletion.
+    crossed = {project_of(p, picked.one_sided) for p in {*plan.to_remote, *plan.from_remote}.difference(plan.failures)}
+    save_set("known", known - picked.gone | {p for p in picked.paths if not part and (p not in picked.one_sided or p in crossed)})
     save_set("rules", met.keys() | (seen or set()))
     machine_id(new=name)
     section("not transferred", plan.problems)
