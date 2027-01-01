@@ -94,7 +94,10 @@ def lists_in_the_config():
     code, out = sh(A, "cd ~/src/keep && srcsync why wanted/w.txt local/n.md skipme1")
     check("why follows the settings", "synced   keep/wanted/w.txt  (git ignores it, but wanted/ is always synced)" in out
           and "ignored  keep/local" in out and "ignored  keep/skipme1  (skipme1 is never synced)" in out, out)
-    must(A, "sed -i '/^never/d; /^always/d' ~/.config/srcsync/config && cd ~/src/keep && rm -rf skipme1 && srcsync")
+    must(A, "sed -i 's/^never = .*/never = *_cache/' ~/.config/srcsync/config && mkdir ~/src/keep/.foo_cache && echo x > ~/src/keep/.foo_cache/f")
+    code, out = sync(A)
+    check("a `never` pattern holds for names with a leading dot too", code == 0 and sh(HUB, "test -e /src/keep/.foo_cache")[0] != 0
+          and "never synced" in must(A, "srcsync why ~/src/keep/.foo_cache"), out)
 
 
 @scenario
@@ -114,6 +117,50 @@ def only_on_the_remote():
     check("and a plain run doesn't bring it here", code == 0 and sh(A, "ls ~/src/keep/src/only-remote.bin ~/src/keep/src/x.tmp 2>/dev/null")[1].strip() == "", out)
     must(HUB, "cd /src/keep && rm -rf src/only-remote.bin src/x.tmp 'odd [1].dat'")
     must(A, "echo '!notes.md' > ~/src/keep/.srcsyncignore && srcsync")
+
+
+PATTERNS = ["a", "a*", "*", "?", "??", "*b", ".*", ".a*", "[ab]", "[!a]*", "x[!a]z", "x[a-]z", "x[a!]z", "a.b", "a+b", "a(b)", "$a", "^a", "a\\b", "a|b",
+            "{a}", "{a,b}", "[[]a]", "a]", "?->*", "a,b", "/a", "/s/a", "s/a*", "/s/*", "s", "a[", "*'*", "/*/ab", "*>b"]
+NAMES = ["a", "ab", "abc", "a.b", "a-b", "a b", ".a", ".ab", "[a]", "a]", "{a}", "a,b", "a+b", "a(b)", "$a", "^a", "a\\b", "a|b", "xaz", "x-z", "x!z", "a->b",
+         "#a", "a'b", "A"]
+
+
+@scenario
+def same_answer_as_unison():
+    """srcsync explains the rules, Unison applies them: for every pattern and name the two must agree."""
+    fresh()
+    must(A, f"cat > /tmp/make.py <<'END'\npatterns, names = {PATTERNS!r}, {NAMES!r}" + """
+import os
+for i, pattern in enumerate(patterns):
+    for folder in ("", "/s"):
+        os.makedirs(f"src/x/{i:02}{folder}")
+        for name in names:
+            open(f"src/x/{i:02}{folder}/{name}", "w").close()
+    with open(f"src/x/{i:02}/.srcsyncignore", "w") as f:
+        f.write(pattern)
+END
+cd ~ && python3 /tmp/make.py && echo x > ~/.config/srcsync/projects""")
+    files = set(must(A, "cd ~/src && find x -type f").splitlines())
+    ignored = {line.split("\t")[0] for line in must(A, "srcsync ignores").splitlines()}
+    expected = {f for f in files if not any("/".join(f.split("/")[:n]) in ignored for n in range(1, f.count("/") + 2))}
+    code, out = sync(A)
+    there = set(must(HUB, "cd /src && find x -type f").splitlines())
+    check(f"{len(PATTERNS)} patterns, {len(files)} files, {len(files) - len(expected)} of them ignored: Unison does what srcsync says",
+          code == 0 and there == expected and "Warning" not in out,
+          f"missing: {sorted(expected - there)[:20]}\nthere although ignored: {sorted(there - expected)[:20]}\n{out[-500:]}")
+
+
+@scenario
+def unreadable_repo():
+    """One repo git can't read: what it ignores is unknown, so its project stays behind. The others don't."""
+    baseline()
+    must(A, "mkdir -p ~/src/broken/.git && echo x > ~/src/broken/f.txt && echo edit >> ~/src/proj1/file1.txt")
+    code, out = sync(A)
+    check("it is left out with a note, the rest syncs, exit 1", code == 1 and re.search(r"^broken: left out, git can't read broken \(", out, re.MULTILINE)
+          and "edit" in must(HUB, "cat /src/proj1/file1.txt") and sh(HUB, "test -e /src/broken")[0] != 0, out)
+    must(A, "rm -r ~/src/broken/.git")
+    code, out = sync(A)
+    check("repaired: it syncs", code == 0 and not differ("broken", containers=(A, HUB)), out)
 
 
 @scenario

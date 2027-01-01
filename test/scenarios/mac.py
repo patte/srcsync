@@ -5,7 +5,7 @@ import shlex
 import shutil
 import subprocess
 
-from rig import HUB, RIG, TEST, TOP, B, check, fresh, must, skip, sync
+from rig import HUB, RIG, TEST, TOP, B, check, fresh, must, sh, skip, sync
 from scenarios import scenario
 
 
@@ -66,3 +66,9 @@ def on_this_mac():
     check("b gets them and git there sees a clean tree", code == 0 and "from remote" in out and not status.strip(), out + status)
     code, out = mac(srcsync)
     check("the Mac's next run has nothing to do", code == 0 and "nothing to do" in out, out)
+
+    # As soon as a Mac takes part, Unison ignores case, in the rules too.
+    mac("mkdir -p macproj/Target macproj/Docs && echo x > macproj/Target/f && echo x > macproj/Docs/f && echo docs > .srcsyncignore")
+    code, out = mac(f"{srcsync}; {srcsync} why macproj/Target macproj/Docs")
+    check("Target/ and a rule in another case: they stay, and `why` says so", sh(HUB, "ls -d /src/macproj/Target /src/macproj/Docs")[1].count("No such file") == 2
+          and "ignored  macproj/Target  (Target is never synced)" in out and "ignored  macproj/Docs  (.srcsyncignore: docs)" in out, out)
